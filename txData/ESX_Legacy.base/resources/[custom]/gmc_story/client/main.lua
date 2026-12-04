@@ -188,6 +188,33 @@ end
 local earlPed, earlShow = nil, {}
 local myBike = nil -- the registered bike entity, once spawned with /bike
 
+-- a point beside Earl's spot: ox = to his right, oy = in front of him
+local function besideEarl(ox, oy)
+    local c = Z.dealer.coords
+    local h = math.rad(c.w)
+    return c.x + ox * math.cos(h) - oy * math.sin(h), c.y + ox * math.sin(h) + oy * math.cos(h)
+end
+
+-- The bikes for sale stay parked on the lot day and night (locked, not drivable).
+local function spawnShowBikes()
+    local d = Z.dealer
+    local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
+    for i, b in ipairs(d.bikes) do
+        if loadModel(b.model, 15000) then
+            local x, y = besideEarl(-2.0 - i * 1.6, 1.0)
+            local v = CreateVehicle(b.model, x, y, z + 0.5, d.coords.w + 90.0, false, false)
+            SetVehicleOnGroundProperly(v)
+            SetVehicleDoorsLocked(v, 2)
+            FreezeEntityPosition(v, true)
+            SetEntityInvincible(v, true)
+            SetModelAsNoLongerNeeded(b.model)
+            earlShow[#earlShow + 1] = v
+        end
+    end
+    print(('[gmc_story] Earl\'s lot: %d bikes on display'):format(#earlShow))
+end
+
+-- Earl himself is only there in opening hours.
 local function spawnEarl()
     local d = Z.dealer
     if not loadModel(d.model) then return end
@@ -198,36 +225,40 @@ local function spawnEarl()
     SetBlockingOfNonTemporaryEvents(earlPed, true)
     TaskStartScenarioInPlace(earlPed, d.scenario, 0, true)
     SetModelAsNoLongerNeeded(d.model)
-    -- display bikes in a row beside Earl (not drivable)
-    for i, b in ipairs(d.bikes) do
-        if loadModel(b.model, 15000) then
-            local p = GetOffsetFromEntityInWorldCoords(earlPed, -2.0 - i * 1.6, 1.0, 0.0)
-            local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, d.coords.w + 90.0, false, false)
-            SetVehicleOnGroundProperly(v)
-            SetVehicleDoorsLocked(v, 2)
-            FreezeEntityPosition(v, true)
-            SetEntityInvincible(v, true)
-            SetModelAsNoLongerNeeded(b.model)
-            earlShow[#earlShow + 1] = v
-        end
-    end
+    print('[gmc_story] Earl is at his lot')
 end
 
 local function despawnEarl()
     if earlPed and DoesEntityExist(earlPed) then DeleteEntity(earlPed) end
+    earlPed = nil
+end
+
+local function removeShowBikes()
     for _, v in ipairs(earlShow) do if DoesEntityExist(v) then DeleteEntity(v) end end
-    earlPed, earlShow = nil, {}
+    earlShow = {}
 end
 
 CreateThread(function()
+    local toldClosed = false
     while true do
         Wait(1000)
         local dist = #(GetEntityCoords(PlayerPedId()) - Z.dealer.coords.xyz)
-        local open = ShopsOpen(now())
+        local t = now()
+        local open = ShopsOpen(t)
+        if dist < 120.0 and #earlShow == 0 then spawnShowBikes()
+        elseif dist > 150.0 and #earlShow > 0 then removeShowBikes() end
         if open and dist < 120.0 and not (earlPed and DoesEntityExist(earlPed)) then
             spawnEarl()
         elseif (dist > 150.0 or not open) and earlPed then
             despawnEarl() -- Earl goes home at night
+        end
+        -- tell you when you show up after hours
+        if not open and dist < 30.0 and not toldClosed then
+            toldClosed = true
+            say(Z.dealer.title, ('Closed for the night - the gate is locked. Earl opens at %02d:00 (it\'s %02d:%02d). Type /time to check the clock.')
+                :format(Config.ShopHours.open, t and t.hour or 0, t and t.minute or 0), 'error')
+        elseif dist > 60.0 then
+            toldClosed = false
         end
     end
 end)
@@ -716,6 +747,7 @@ AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     for i in pairs(leaders) do despawnLeader(i) end
     despawnEarl()
+    removeShowBikes()
     clearM0Blips()
     for _, b in ipairs(clubBlips) do removeBlip(b) end
     cleanupRide(true)
