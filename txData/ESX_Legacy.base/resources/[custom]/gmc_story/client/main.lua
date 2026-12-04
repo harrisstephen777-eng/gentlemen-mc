@@ -899,3 +899,6 @@ exports('Clubhouses', function()
     end
     return list
 end)
+
+-- For the main menu: only show "Find my bike" once you have a registered bike.
+exports('HasBike', function() return state ~= nil and state.bikeRegistered == true end)

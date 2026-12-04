@@ -330,3 +330,6 @@ AddEventHandler('onResourceStop', function(res)
     if clerk and DoesEntityExist(clerk) then DeleteEntity(clerk) end
     endShift()
 end)
+
+-- For the main menu: only show "End my job shift" while on a shift.
+exports('OnShift', function() return shift ~= nil end)

@@ -185,3 +185,6 @@ CreateThread(function()
         Wait(sleep)
     end
 end)
+
+-- For the main menu: only show the club menu to members.
+exports('IsMember', function() return me ~= nil and me ~= false end)

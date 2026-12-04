@@ -75,6 +75,13 @@ end
 
 local function started(res) return GetResourceState(res) == 'started' end
 
+-- ask another script about you (false if it isn't running or doesn't answer)
+local function has(res, fn)
+    if not started(res) then return false end
+    local ok, yes = pcall(function() return exports[res][fn]() end)
+    return ok and yes == true
+end
+
 local function openMainMenu()
     local t = GlobalState.gmcTime
     local clock = ''
@@ -88,16 +95,17 @@ local function openMainMenu()
         { title = 'Time & tonight\'s party', description = clock, icon = 'clock', onSelect = function() ExecuteCommand('time') end },
         { title = ('Money: $%d cash / $%d bank'):format(cash, bank), description = 'Cash out at any ATM (D-pad Right at the machine).', icon = 'wallet', disabled = true },
     }
-    if started('gmc_story') then
+    -- only what applies to you right now
+    if has('gmc_story', 'HasBike') then
         opts[#opts + 1] = { title = 'Find my bike', icon = 'motorcycle', onSelect = function() ExecuteCommand('bike') end }
     end
-    if started('gmc_club') then
+    if has('gmc_club', 'IsMember') then
         opts[#opts + 1] = { title = 'Gentlemen MC (club menu)', icon = 'users', onSelect = function() ExecuteCommand('club') end }
     end
-    if started('gmc_myclub') then
+    if has('gmc_myclub', 'HasClub') then
         opts[#opts + 1] = { title = 'My own club', icon = 'flag', onSelect = function() ExecuteCommand('myclub') end }
     end
-    if started('gmc_jobs') then
+    if has('gmc_jobs', 'OnShift') then
         opts[#opts + 1] = { title = 'End my job shift', icon = 'briefcase', onSelect = function() ExecuteCommand('quitjob') end }
     end
     opts[#opts + 1] = { title = 'Phone', description = 'Call a cab and more. Works with the controller.', icon = 'mobile', arrow = true, onSelect = function()
@@ -114,14 +122,6 @@ local function openMainMenu()
         end
         lib.registerContext({ id = 'gmc_phone', title = 'Phone', menu = 'gmc_main_menu', options = p })
         lib.showContext('gmc_phone')
-    end }
-    opts[#opts + 1] = { title = 'Controls help', icon = 'gamepad', onSelect = function()
-        lib.alertDialog({ header = 'Controller', content =
-            'D-pad Up: this menu\n' ..
-            'D-pad Right: talk / use / interact (shown on screen when something is near)\n' ..
-            'D-pad Down (hold): hands up / surrender to police\n' ..
-            'In menus: D-pad to move, A to pick, B to go back\n' ..
-            'Typing (club name, amounts): the on-screen keyboard opens by itself' })
     end }
     lib.registerContext({ id = 'gmc_main_menu', title = 'Gentlemen-MC  ' .. clock, options = opts })
     lib.showContext('gmc_main_menu')

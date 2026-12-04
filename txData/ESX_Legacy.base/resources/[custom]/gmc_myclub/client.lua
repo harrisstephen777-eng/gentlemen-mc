@@ -1118,3 +1118,6 @@ RegisterNetEvent('gmc_myclub:probe', function(x, y, z)
         end
     end
 end)
+
+-- For the main menu: only show "My own club" if you founded one.
+exports('HasClub', function() return club ~= nil and club ~= false end)
