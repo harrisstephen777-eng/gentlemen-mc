@@ -17,10 +17,10 @@ local function now() return exports.gmc_time:GetTime() end
 local function absMin(t) return t.abs * 1440 + t.hour * 60 + t.minute end
 local function pos(src) return GetEntityCoords(GetPlayerPed(src)) end
 local function notifyAll(title, text, kind)
-    TriggerClientEvent('ox_lib:notify', -1, { title = title, description = text, type = kind or 'inform', duration = 12000 })
+    TriggerClientEvent('gmc_basics:notify', -1, { title = title, description = text, type = kind or 'inform', duration = 12000 })
 end
 local function notify(src, title, text, kind)
-    TriggerClientEvent('ox_lib:notify', src, { title = title, description = text, type = kind or 'inform', duration = 10000 })
+    TriggerClientEvent('gmc_basics:notify', src, { title = title, description = text, type = kind or 'inform', duration = 10000 })
 end
 
 local function npcTurf()

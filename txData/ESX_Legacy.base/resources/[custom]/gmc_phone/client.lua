@@ -7,13 +7,16 @@ local app = nil        -- nil = home screen, else { id, title, color, rows, sel,
 local homeSel = 1
 local prop = nil
 
-local APPS = {
+local ALL_APPS = {
     { id = 'cab',      label = 'Cab',      glyph = 'TAXI', color = { 250, 196, 32 },  fg = { 25, 25, 25 } },
     { id = 'maps',     label = 'Maps',     glyph = 'GPS',  color = { 38, 132, 255 },  fg = { 255, 255, 255 } },
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
     { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
+    { id = 'homes',    label = 'Homes',    glyph = 'HOME', color = { 236, 110, 50 },  fg = { 255, 255, 255 } },
+    { id = 'rides',    label = 'Rides',    glyph = 'RIDE', color = { 120, 60, 200 },  fg = { 255, 255, 255 } }, -- shows once you own a vehicle
 }
+local APPS = ALL_APPS
 local COLS = 3
 
 -- ---------------------------------------------------------------- helpers
@@ -118,6 +121,161 @@ end
 
 local close -- forward
 
+-- ---------------------------------------------------------------- Maps / Homes / Rides
+local function ex(res, fn, ...)
+    if GetResourceState(res) ~= 'started' then return nil end
+    local args = { ... }
+    local ok, a, b, c = pcall(function() return exports[res][fn](nil, table.unpack(args)) end)
+    if not ok then print(('[gmc_phone] %s:%s - %s'):format(res, fn, tostring(a))) return nil end
+    return a, b, c
+end
+
+local DIRS = { 'N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW' }
+local function where(coords)
+    local p = GetEntityCoords(PlayerPedId())
+    local dx, dy = coords.x - p.x, coords.y - p.y
+    local m = math.sqrt(dx * dx + dy * dy)
+    if m < 120.0 then return 'You are here', true, m end
+    local deg = (math.deg(math.atan(dx, dy)) + 360.0) % 360.0
+    return ('%.1f mi %s'):format(m / 1609.0, DIRS[math.floor((deg + 22.5) / 45.0) % 8 + 1]), false, m
+end
+
+local function routeTo(label, c)
+    SetNewWaypoint(c.x, c.y)
+    GMC.notify('Maps', ('Route set: %s'):format(label), 'success')
+end
+
+-- a list of places, nearest first
+local function placeRows(list)
+    local rows = {}
+    for _, p in ipairs(list) do
+        local dist, here, m = where(p.coords)
+        rows[#rows + 1] = { label = p.label, info = p.info and (dist .. '  -  ' .. p.info) or dist, dim = here, m = m,
+            act = function() routeTo(p.label, p.coords) end }
+    end
+    table.sort(rows, function(a, b) return a.m < b.m end)
+    return rows
+end
+
+local function category(label, info, list, empty)
+    return { label = label, info = info, more = true, sub = function()
+        local rows = placeRows(list)
+        if #rows == 0 then rows[1] = { label = empty or 'Nothing here yet' } end
+        return { title = label, rows = rows, info = 'Pick one: it goes on your map with a route.' }
+    end }
+end
+
+local function mapsRows()
+    local rows = {}
+    -- things you need to take care of first
+    local todo = {}
+    local mine = lib.callback.await('gmc_cityhall:mine', false)
+    if mine then
+        local unreg = 0
+        for _, p in ipairs(mine.papers or {}) do if not p.registered then unreg = unreg + 1 end end
+        if unreg > 0 then todo[#todo + 1] = { label = 'City Hall - register your ride', coords = vector3(-543.0, -206.4, 38.2), info = ('%d unregistered'):format(unreg) } end
+        if not mine.drive then todo[#todo + 1] = { label = 'City Hall - driver\'s license', coords = vector3(-543.0, -206.4, 38.2), info = 'You don\'t have one' } end
+    end
+    for _, r in ipairs(placeRows(todo)) do r.label = '! ' .. r.label rows[#rows + 1] = r end
+
+    local homes = {}
+    local list = ex('gmc_property', 'PhoneHomes') or {}
+    for _, h in ipairs(list) do if h.owned then homes[#homes + 1] = { label = 'Home: ' .. h.label, coords = h.door } end end
+    for _, r in ipairs(placeRows(homes)) do rows[#rows + 1] = r end
+
+    local town = {}
+    for _, p in ipairs(places()) do town[#town + 1] = { label = p.label, coords = p.coords } end
+    rows[#rows + 1] = category('Around town', 'Earl\'s, City Hall, the hospital, the garage...', town)
+    rows[#rows + 1] = category('Clubhouses', 'Every MC in the city, and the compound', ex('gmc_turf', 'MapPlaces') or {})
+    rows[#rows + 1] = category('Services', 'Guns, hospital, impound, garage', {
+        { label = 'Ammu-Nation', coords = vector3(12.4, -1105.8, 29.8), info = 'Guns, gun license' },
+        { label = 'City Hall', coords = vector3(-543.0, -206.4, 38.2), info = 'Licenses, registration, jobs' },
+        { label = 'Pillbox Hill Medical', coords = vector3(298.6, -584.5, 43.3) },
+        { label = 'Impound Lot', coords = vector3(409.6, -1623.2, 29.3), info = 'Towed vehicles' },
+        { label = 'Legion Square Garage', coords = vector3(213.8, -808.5, 31.0) },
+        { label = 'The Patch Maker (tattoos)', coords = vector3(322.1, 180.5, 103.6), info = 'Start your own club' },
+    })
+    local sale = {}
+    for _, h in ipairs(list) do if not h.owned then sale[#sale + 1] = { label = h.label, coords = h.door, info = ('$%s'):format(commas(h.price)) } end end
+    rows[#rows + 1] = category('Homes for sale', 'Or buy one in the Homes app', sale, 'Nothing for sale')
+    if IsWaypointActive() then
+        rows[#rows + 1] = { label = 'Clear my route', info = 'Removes the waypoint', act = function() SetWaypointOff() GMC.notify('Maps', 'Route cleared.', 'inform') end }
+    end
+    return rows, 'Nearest first. A = route there, B = back.'
+end
+
+local function homesRows()
+    local list, have, max = ex('gmc_property', 'PhoneHomes')
+    local rows = {}
+    for _, h in ipairs(list or {}) do
+        local dist = where(h.door)
+        rows[#rows + 1] = { label = h.label, more = true,
+            info = h.owned and ('YOURS  -  ' .. dist) or ('$%s  -  %s'):format(commas(h.price), dist),
+            sub = function()
+                local opts = {}
+                if not h.owned then
+                    opts[#opts + 1] = { label = ('Buy it now - $%s'):format(commas(h.price)), info = 'Paid from your bank account. Stash and garage at the door.',
+                        act = function()
+                            local ok, msg = exports.gmc_property:PhoneBuyHome(h.id)
+                            if ok then
+                                PlaySoundFrontend(-1, 'PROPERTY_PURCHASE', 'HUD_AWARDS', true)
+                                GMC.notify('Homes', ('The %s is yours. It\'s on your map.'):format(h.label), 'success')
+                            else GMC.notify('Homes', msg or 'Not now.', 'error') end
+                        end }
+                end
+                opts[#opts + 1] = { label = 'Route to it', info = dist, act = function() routeTo(h.label, h.door) end }
+                return { title = h.label, rows = opts, info = h.owned and 'Your home.' or 'Studio apartment with a stash and a garage.' }
+            end }
+    end
+    if #rows == 0 then rows[1] = { label = 'No listings right now' } end
+    return rows, ('You own %d of %d allowed. Buy straight from the phone.'):format(have or 0, max or 1)
+end
+
+local function ridesRows()
+    local list, fee, impound = ex('gmc_property', 'PhoneRides')
+    local papers = {}
+    local mine = lib.callback.await('gmc_cityhall:mine', false)
+    for _, p in ipairs(mine and mine.papers or {}) do papers[p.plate] = p end
+    local rows = {}
+    for _, v in ipairs(list or {}) do
+        local p = papers[v.plate]
+        local paper = not p and '' or (p.registered and '  -  registered' or (p.overdue and '  -  TAG EXPIRED' or ('  -  tag: %d game hours left'):format(math.max(0, math.floor((p.left or 0) / (60 * (GmcTime and GmcTime.SecondsPerGameMinute or 2)) + 0.5)))))
+        local status = ({ garage = 'In the garage', out = 'Out on the street', impound = 'At the impound lot' })[v.status] or v.status
+        rows[#rows + 1] = { label = ('%s  [%s]'):format(v.name, v.plate), info = status .. paper, dim = v.status == 'impound', more = true,
+            sub = function()
+                local opts = {}
+                if v.status == 'garage' then
+                    opts[#opts + 1] = { label = ('Deliver it to me - $%d'):format(fee or 0), info = 'A driver brings it to the nearest road.',
+                        act = function() exports.gmc_property:PhoneDeliver(v.plate) end }
+                elseif v.status == 'out' then
+                    opts[#opts + 1] = { label = 'Where is it?', info = 'Marks it on your map', act = function() exports.gmc_property:PhoneLocate(v.plate) end }
+                else
+                    opts[#opts + 1] = { label = 'Route to the impound lot', info = ('Release fee $%d%s'):format(impound and impound.fee or 0, p and not p.registered and ' - register it at City Hall first' or ''),
+                        act = function() routeTo('Impound Lot', impound.point) end }
+                end
+                if p and not p.registered then
+                    opts[#opts + 1] = { label = 'Route to City Hall (register it)', info = p.overdue and 'Tag expired: police can arrest you and impound it' or 'Register before the tag runs out',
+                        act = function() routeTo('City Hall', vector3(-543.0, -206.4, 38.2)) end }
+                end
+                return { title = v.name, rows = opts, info = ('Plate %s'):format(v.plate) }
+            end }
+    end
+    if #rows == 0 then rows[1] = { label = 'No vehicles yet', info = 'Buy one at Earl\'s Used Bikes' } end
+    return rows, 'Your bikes and cars: papers, delivery, find them.'
+end
+
+local hasRides = false
+local function checkRides()
+    local list = ex('gmc_property', 'PhoneRides')
+    hasRides = list ~= nil and #list > 0
+end
+
+local function buildApps()
+    local list = {}
+    for _, a in ipairs(ALL_APPS) do if a.id ~= 'rides' or hasRides then list[#list + 1] = a end end
+    APPS = list
+end
+
 local function openApp(a)
     local rows, info = {}, nil
     if a.id == 'cab' then
@@ -132,16 +290,11 @@ local function openApp(a)
         end
         info = 'Downtown Cab Co. - pick where you\'re going. Pay cash or card.'
     elseif a.id == 'maps' then
-        local here = GetEntityCoords(PlayerPedId())
-        for _, p in ipairs(places()) do
-            local m = #(vector2(here.x, here.y) - vector2(p.coords.x, p.coords.y))
-            rows[#rows + 1] = { label = p.label, info = m < 150.0 and 'You are here' or ('%.1f mi'):format(m / 1609.0), dim = m < 150.0,
-                act = function()
-                    SetNewWaypoint(p.coords.x, p.coords.y)
-                    GMC.notify('Maps', ('Route set: %s'):format(p.label), 'success')
-                end }
-        end
-        info = 'Pick a place and it goes on your map with a route.'
+        rows, info = mapsRows()
+    elseif a.id == 'homes' then
+        rows, info = homesRows()
+    elseif a.id == 'rides' then
+        rows, info = ridesRows()
     elseif a.id == 'bank' then
         local cash, bank = money()
         rows = {
@@ -188,7 +341,7 @@ local function openApp(a)
         info = 'Who runs the city, your stash, and where you stand with each club.'
     end
     app = { id = a.id, title = a.label, color = a.color, fg = a.fg, rows = rows, sel = 1, top = 1, info = info,
-        pickable = a.id == 'cab' or a.id == 'maps' or a.id == 'calendar' or a.id == 'clubs' }
+        pickable = a.id ~= 'bank', stack = {} }
     sound('Menu_Accept')
 end
 
@@ -251,7 +404,7 @@ local function draw()
         for i, a in ipairs(APPS) do
             local col, row = (i - 1) % COLS, math.floor((i - 1) / COLS)
             local ix = SX0 + gap + col * (iw + gap) + iw / 2
-            local iy = SY0 + 0.215 + row * (isz + 0.045)
+            local iy = SY0 + 0.200 + row * (isz + 0.037)
             if i == homeSel then roundRect(ix, iy, iw + 0.008 / aspect, isz + 0.008, 0.016, { 255, 255, 255 }, aspect) end
             roundRect(ix, iy, iw, isz, 0.014, a.color, aspect)
             if a.id == 'calendar' then
@@ -297,6 +450,7 @@ local function draw()
         local sub = sel and app.fg or { 120, 120, 128 }
         -- one line per row: long text is cut here and shown in full at the bottom when selected
         local function fit(str, n) str = tostring(str or '') return #str > n and (str:sub(1, n - 3) .. '...') or str end
+        if r.more then text('>', rx, y + 0.010, 0.45, sub, 'r') end
         if r.big then
             text(r.label, lx, y + 0.005, 0.3, { 120, 120, 128 })
             text(fit(r.info, 30), lx, y + 0.019, 0.46, { 20, 20, 24 })
@@ -337,6 +491,8 @@ local function open()
     if isOpen or IsEntityDead(PlayerPedId()) then return end
     isOpen, closing, app, homeSel = true, false, nil, 1
     openedAt = GetGameTimer()
+    buildApps()
+    CreateThread(function() checkRides() buildApps() end)
     sound('Pull_Out')
     CreateThread(handOut)
     CreateThread(function()
@@ -362,12 +518,25 @@ local function open()
                     local n = #app.rows
                     if app.pickable and n > 0 and up then app.sel = app.sel > 1 and app.sel - 1 or n sound('Menu_Navigate')
                     elseif app.pickable and n > 0 and down then app.sel = app.sel < n and app.sel + 1 or 1 sound('Menu_Navigate')
+                    elseif a and app.pickable and app.rows[app.sel] and app.rows[app.sel].sub then
+                        local r = app.rows[app.sel]
+                        local ok, page = pcall(r.sub)
+                        if ok and page then
+                            app.stack[#app.stack + 1] = { title = app.title, rows = app.rows, sel = app.sel, top = app.top, info = app.info }
+                            app.title, app.rows, app.sel, app.top, app.info = page.title or app.title, page.rows or {}, 1, 1, page.info
+                            sound('Menu_Accept')
+                        elseif not ok then print('[gmc_phone] ' .. tostring(page)) end
                     elseif a and app.pickable and app.rows[app.sel] and app.rows[app.sel].act then
                         local act = app.rows[app.sel].act
                         sound('Menu_Accept')
                         close()
                         CreateThread(act)
-                    elseif b then app = nil sound('Menu_Back') end
+                    elseif b then
+                        local prev = app.stack and table.remove(app.stack)
+                        if prev then app.title, app.rows, app.sel, app.top, app.info = prev.title, prev.rows, prev.sel, prev.top, prev.info
+                        else app = nil end
+                        sound('Menu_Back')
+                    end
                 end
             end
             Wait(0)
@@ -388,6 +557,13 @@ end)
 RegisterNetEvent('gmc_phone:debug', function(arg)
     if arg == 'close' then close() return end
     if arg == 'test' then testPos = not testPos return end
+    local row = tonumber(arg and arg:match('^sub(%d+)$'))
+    if row and app and app.rows[row] and app.rows[row].sub then
+        local page = app.rows[row].sub()
+        app.stack[#app.stack + 1] = { title = app.title, rows = app.rows, sel = app.sel, top = app.top, info = app.info }
+        app.title, app.rows, app.sel, app.top, app.info = page.title or app.title, page.rows or {}, 1, 1, page.info
+        return
+    end
     if not isOpen then open() Wait(300) end
     local i = tonumber(arg)
     if i and APPS[i] then homeSel = i openApp(APPS[i]) elseif isOpen then app = nil end

@@ -54,7 +54,7 @@ local function modelName(model)
     return label ~= 'NULL' and label or name
 end
 
-local function spawnOwned(props, at)
+local function spawnOwned(props, at, noWarp)
     local model = props.model
     if not model or not GMC.loadModel(model) then GMC.notify('Garage', 'Couldn\'t load that vehicle.', 'error') return end
     local x, y, z, h
@@ -72,7 +72,9 @@ local function spawnOwned(props, at)
     SetVehicleNumberPlateText(veh, props.plate)
     SetModelAsNoLongerNeeded(model)
     TriggerServerEvent('gmc_property:spawned', props.plate, NetworkGetNetworkIdFromEntity(veh))
+    if noWarp then return veh end
     TaskWarpPedIntoVehicle(PlayerPedId(), veh, -1)
+    return veh
 end
 
 local function vehicleMenu(where, spawnAt)
@@ -238,4 +240,56 @@ CreateThread(function()
         end
         Wait(sleep)
     end
+end)
+
+-- Phone apps ("Homes" and "Rides") -------------------------------------------
+RegisterNetEvent('gmc_property:refresh', function() refresh() end)
+
+exports('PhoneHomes', function()
+    refresh()
+    local out = {}
+    for _, h in ipairs(Config.Houses) do
+        out[#out + 1] = { id = h.id, label = h.label, price = h.price, owned = owns(h.id), door = h.door }
+    end
+    return out, #state.houses, Config.MaxHouses
+end)
+
+exports('PhoneBuyHome', function(id)
+    local ok, msg = lib.callback.await('gmc_property:buyHouse', false, id, true)
+    refresh()
+    return ok, msg
+end)
+
+exports('PhoneRides', function()
+    local out = {}
+    for _, where in ipairs({ 'garage', 'impound' }) do
+        for _, v in ipairs(lib.callback.await('gmc_property:list', false, where) or {}) do
+            out[#out + 1] = { plate = v.plate, name = modelName(v.model), status = v.status }
+        end
+    end
+    return out, Config.Delivery.fee, Config.Impound
+end)
+
+exports('PhoneDeliver', function(plate)
+    local ok, props = lib.callback.await('gmc_property:takeOut', false, plate, 'delivery')
+    if not ok then GMC.notify('Rides', props or 'Not now.', 'error') return end
+    GMC.notify('Rides', 'Your ride is on its way. It\'ll be parked on the nearest road in a moment.', 'success')
+    Wait(6000)
+    local veh = spawnOwned(props, GetEntityCoords(PlayerPedId()), true)
+    if veh and DoesEntityExist(veh) then
+        local b = AddBlipForEntity(veh)
+        SetBlipSprite(b, GetVehicleClass(veh) == 8 and 226 or 225) SetBlipColour(b, 2)
+        BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('Your delivered ride') EndTextCommandSetBlipName(b)
+        GMC.notify('Rides', 'Delivered - it\'s marked green on your map, on the road right near you.', 'success')
+        CreateThread(function()
+            while DoesEntityExist(veh) and GetVehiclePedIsIn(PlayerPedId(), false) ~= veh do Wait(1000) end
+            RemoveBlip(b)
+        end)
+    end
+end)
+
+exports('PhoneLocate', function(plate)
+    local c = lib.callback.await('gmc_property:locate', false, plate)
+    if c then SetNewWaypoint(c.x, c.y) GMC.notify('Rides', 'Marked on your map.', 'success')
+    else GMC.notify('Rides', 'Can\'t find it right now. If it was wrecked it will show at the impound lot soon.', 'error') end
 end)

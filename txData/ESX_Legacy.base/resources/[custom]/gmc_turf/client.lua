@@ -503,3 +503,12 @@ AddEventHandler('onResourceStop', function(res)
         end
     end
 end)
+
+-- phone Maps app: clubhouses and the compound
+exports('MapPlaces', function()
+    local out = { { label = ('The Compound (%s)'):format(S and S.dominant or 'dominant club'), coords = CP.center, info = 'Drugs and untraceable guns' } }
+    for _, c in ipairs(C.Clubs) do
+        out[#out + 1] = { label = c.name .. ' clubhouse', coords = c.coords, info = ('Parties %s nights'):format(GmcTime.Days[c.night]) }
+    end
+    return out
+end)

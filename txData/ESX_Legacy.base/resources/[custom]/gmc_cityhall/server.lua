@@ -65,6 +65,7 @@ lib.callback.register('gmc_cityhall:mine', function(src)
     return {
         papers = papers,
         drive = hasLicense(xPlayer.identifier, 'drive'),
+        drive_bike = hasLicense(xPlayer.identifier, 'drive_bike'),
         weapon = hasLicense(xPlayer.identifier, C.GunLicense.type),
         open = isOpen(),
     }
@@ -73,8 +74,11 @@ end)
 lib.callback.register('gmc_cityhall:license', function(src, which)
     local xPlayer = ESX.GetPlayerFromId(src)
     if not xPlayer then return false, 'Not now.' end
-    if not isOpen() then return false, ('City Hall is closed. Open %02d:00 - %02d:00.'):format(C.CityHall.hours[1], C.CityHall.hours[2]) end
-    if not nearClerk(src) then return false, 'Talk to the clerk.' end
+    local atGunStore = which == 'weapon' and #(GetEntityCoords(GetPlayerPed(src)) - C.GunCounter.coords.xyz) < 6.0
+    if not atGunStore then
+        if not isOpen() then return false, ('City Hall is closed. Open %02d:00 - %02d:00.'):format(C.CityHall.hours[1], C.CityHall.hours[2]) end
+        if not nearClerk(src) then return false, 'Talk to the clerk.' end
+    end
     local id = xPlayer.identifier
     if which == 'drive' then
         if hasLicense(id, 'drive') then return false, 'You already have a driver\'s license.' end
@@ -113,27 +117,30 @@ lib.callback.register('gmc_cityhall:register', function(src, plate)
 end)
 
 -- Pull-over outcomes. The server re-checks everything.
-lib.callback.register('gmc_cityhall:pulledOver', function(src, plate, netId)
+lib.callback.register('gmc_cityhall:pulledOver', function(src, plate, netId, isBike)
     local xPlayer = ESX.GetPlayerFromId(src)
     if not xPlayer then return false end
     plate = trim(plate or '')
-    local out = { towed = false, ticket = 0 }
+    local out = { towed = false, jailed = 0, fine = 0, problems = {} }
     local r = plate ~= '' and MySQL.single.await('SELECT * FROM gmc_vehicle_papers WHERE plate = ?', { plate })
-    if r and paperView(r).overdue then
+    if r and paperView(r).overdue then out.problems[#out.problems + 1] = 'unregistered' end
+    local need = isBike and 'drive_bike' or 'drive'
+    if not hasLicense(xPlayer.identifier, need) then out.problems[#out.problems + 1] = 'nolicense' end
+    if #out.problems > 0 then
         local veh = NetworkGetEntityFromNetworkId(netId or 0)
         if veh and veh ~= 0 and DoesEntityExist(veh) then DeleteEntity(veh) end
-        MySQL.update.await('UPDATE owned_vehicles SET stored = 0, parking = NULL WHERE TRIM(plate) = ?', { plate })
-        pcall(function() exports.gmc_property:MarkTowed(plate) end)
+        local owned = MySQL.update.await('UPDATE owned_vehicles SET stored = 0, parking = NULL WHERE TRIM(plate) = ?', { plate })
+        if owned and owned > 0 then pcall(function() exports.gmc_property:MarkTowed(plate) end) end
         out.towed = true
+        local fine = C.PullOver.fine * #out.problems
+        local bank = xPlayer.getAccount('bank').money
+        out.fine = math.min(bank, fine)
+        if out.fine > 0 then xPlayer.removeAccountMoney('bank', out.fine, 'Traffic stop fine') end
+        out.jailed = C.PullOver.jailSeconds * #out.problems
+        local ok = pcall(function() exports.gmc_law:Jail(src, out.jailed) end)
+        if not ok then out.jailed = 0 end
     end
-    if not hasLicense(xPlayer.identifier, 'drive') then
-        local amount = C.PullOver.ticket
-        if not charge(xPlayer, amount, 'Ticket: driving without a license') then
-            xPlayer.removeAccountMoney('bank', math.min(amount, xPlayer.getAccount('bank').money), 'Ticket: driving without a license')
-        end
-        out.ticket = amount
-    end
-    print(('[gmc_cityhall] %s pulled over (%s): towed=%s ticket=%d'):format(GetPlayerName(src), plate, tostring(out.towed), out.ticket))
+    print(('[gmc_cityhall] %s pulled over (%s): %s'):format(GetPlayerName(src), plate, #out.problems > 0 and table.concat(out.problems, '+') or 'clean'))
     return out
 end)
 

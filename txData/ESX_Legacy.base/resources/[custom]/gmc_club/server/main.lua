@@ -35,7 +35,7 @@ end
 local function notifyIdentifier(identifier, text, kind)
     local xPlayer = ESX.GetPlayerFromIdentifier(identifier)
     if xPlayer then
-        TriggerClientEvent('ox_lib:notify', xPlayer.source, { title = Config.ClubName, description = text, type = kind or 'inform' })
+        TriggerClientEvent('gmc_basics:notify', xPlayer.source, { title = Config.ClubName, description = text, type = kind or 'inform' })
     end
 end
 
@@ -240,7 +240,7 @@ lib.addCommand('gmcsetrank', {
         members[targetId] = { name = xTarget.getName(), rank = 0, rep = 0 }
     end
     local ok, msg = applyRank('admin', targetId, args.rank)
-    TriggerClientEvent('ox_lib:notify', source, { title = Config.ClubName, description = msg, type = ok and 'success' or 'error' })
+    TriggerClientEvent('gmc_basics:notify', source, { title = Config.ClubName, description = msg, type = ok and 'success' or 'error' })
 end)
 
 lib.addCommand('gmcaddrep', {
@@ -253,7 +253,7 @@ lib.addCommand('gmcaddrep', {
 }, function(source, args)
     local targetId = identifierOf(args.target)
     local ok = targetId and addRep(targetId, args.amount)
-    TriggerClientEvent('ox_lib:notify', source, { title = Config.ClubName, description = ok and 'Rep updated.' or 'They are not in the club.', type = ok and 'success' or 'error' })
+    TriggerClientEvent('gmc_basics:notify', source, { title = Config.ClubName, description = ok and 'Rep updated.' or 'They are not in the club.', type = ok and 'success' or 'error' })
 end)
 
 lib.addCommand('gmcsetclubhouse', {
@@ -266,5 +266,5 @@ lib.addCommand('gmcsetclubhouse', {
     MySQL.insert('INSERT INTO gmc_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
         { 'clubhouse', json.encode(clubhouse) })
     TriggerClientEvent('gmc_club:clubhouse', -1, clubhouse)
-    TriggerClientEvent('ox_lib:notify', source, { title = Config.ClubName, description = 'Clubhouse set here.', type = 'success' })
+    TriggerClientEvent('gmc_basics:notify', source, { title = Config.ClubName, description = 'Clubhouse set here.', type = 'success' })
 end)

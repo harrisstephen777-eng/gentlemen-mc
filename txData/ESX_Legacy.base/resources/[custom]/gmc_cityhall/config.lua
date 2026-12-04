@@ -12,6 +12,8 @@ Config.CityHall = {
 -- Licenses (user_licenses types; Ammu-Nation's pistol needs 'weapon')
 Config.DriverLicense = { price = 350, types = { 'drive', 'drive_bike' } } -- one card: car + motorcycle
 Config.GunLicense = { price = 2000, type = 'weapon' }                      -- needs a driver's license (ID) and a clean record right now
+-- The gun license is also sold at the Ammu-Nation counter (Adam's Apple Blvd), any hour the store is open.
+Config.GunCounter = { coords = vector4(12.42, -1105.82, 29.79, 0.0), label = 'Ammu-Nation' }
 
 -- The written test for a driver's license: 3 questions, need 2 right.
 Config.DriverTest = {
@@ -33,9 +35,11 @@ Config.Registration = {
 -- Police pull-overs
 Config.PullOver = {
     checkEvery = 45,          -- seconds between rolls while you're driving
-    overdueChance = 0.35,     -- expired temporary tag
-    noLicenseChance = 0.10,   -- no driver's license (any vehicle you drive)
+    randomChance = 0.03,      -- any stop, even when your papers are fine ("routine stop")
+    overdueChance = 0.20,     -- expired temporary tag (you're taking the risk riding it)
+    noLicenseChance = 0.08,   -- no license for what you're driving
     stopWithin = 60,          -- seconds to pull over before it turns into a chase
-    ticket = 250,             -- driving without a license
+    jailSeconds = 120,        -- per problem found (no license / expired tag): jail + the vehicle is impounded
+    fine = 500,               -- per problem, from the bank
     car = `police`, officer = `s_m_y_cop_01`,
 }

@@ -213,3 +213,24 @@ CreateThread(function()
         end
     end
 end)
+
+-- console (gmcheal): what happened to you, then heal in place
+RegisterNetEvent('gmc_law:debugHeal', function()
+    local ped = PlayerPedId()
+    local killer = GetPedSourceOfDeath(ped)
+    print(('[gmc_law] heal check: health %d/%d dead=%s ragdoll=%s cause=%s killer=%s (ped type %s, is player %s) wanted=%d jail=%d busy=%s'):format(
+        GetEntityHealth(ped), GetEntityMaxHealth(ped), tostring(IsEntityDead(ped)), tostring(IsPedRagdoll(ped)),
+        tostring(GetPedCauseOfDeath(ped)), tostring(killer), killer ~= 0 and tostring(GetPedType(killer)) or '-',
+        killer ~= 0 and tostring(IsPedAPlayer(killer)) or '-', GetPlayerWantedLevel(PlayerId()), jailRemaining, tostring(busy)))
+    if IsEntityDead(ped) then
+        local c = GetEntityCoords(ped)
+        NetworkResurrectLocalPlayer(c.x, c.y, c.z, GetEntityHeading(ped), true, false)
+        ped = PlayerPedId()
+    end
+    SetEntityHealth(ped, GetEntityMaxHealth(ped))
+    ClearPedBloodDamage(ped)
+    ClearPedTasksImmediately(ped)
+    busy = false
+    GMC.prompt(nil)
+    GMC.notify('Patched up', 'You\'re back on your feet.', 'success', 8000)
+end)

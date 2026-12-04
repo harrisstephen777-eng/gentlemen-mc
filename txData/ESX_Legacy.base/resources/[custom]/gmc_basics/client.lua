@@ -127,3 +127,126 @@ CreateThread(function()
         end
     end
 end)
+
+-- ===========================================================================
+-- Big on-screen messages and prompts, drawn by the game (readable from the
+-- couch). Every gmc_* script sends its messages here (GMC.notify / lib.notify
+-- / the server's 'gmc_basics:notify'), and its prompts (GMC.prompt).
+-- ===========================================================================
+local notes = {}
+local COLORS = { success = { 70, 200, 100 }, error = { 235, 75, 65 }, warning = { 245, 175, 45 }, inform = { 80, 160, 245 } }
+local MAX_NOTES = 4
+local noteRight = 0.985
+-- console test (gmcnote): move messages left so the screenshot tool can see them
+RegisterNetEvent('gmc_basics:noteTest', function(on)
+    noteRight = on and 0.62 or 0.985
+    TriggerEvent('gmc_basics:notify', { title = 'City Hall', description = 'Your temporary tag runs out in 6 hours. Register the bike at City Hall or the police can tow it.', type = 'warning' })
+    TriggerEvent('gmc_basics:prompt', 'gmc_notetest', on and '[E] Talk to the clerk' or nil)
+end)
+
+-- long text: CELL_EMAIL_BCON joins up to 10 pieces of 90 characters (a plain STRING shows only the first)
+local function addText(text)
+    text = tostring(text or '')
+    for i = 1, math.min(#text, 900), 90 do AddTextComponentSubstringPlayerName(text:sub(i, i + 89)) end
+end
+
+local function plain(s) -- markdown from the old pop-ups: drop ** and keep the words
+    return (tostring(s or ''):gsub('%*%*', ''):gsub('\n\n', '  '):gsub('\n', '  '))
+end
+
+local function draw(text, x, y, scale, c, a, wrapL, wrapR, centre)
+    SetTextFont(4)
+    SetTextScale(scale, scale)
+    SetTextColour(c[1], c[2], c[3], a)
+    SetTextDropshadow(0, 0, 0, 0, 255)
+    if wrapL then SetTextWrap(wrapL, wrapR) end
+    if centre then SetTextCentre(true) end
+    BeginTextCommandDisplayText('CELL_EMAIL_BCON')
+    addText(text)
+    EndTextCommandDisplayText(x, y)
+end
+
+local function lines(text, x, y, scale, wrapL, wrapR)
+    SetTextFont(4)
+    SetTextScale(scale, scale)
+    SetTextWrap(wrapL, wrapR)
+    BeginTextCommandLineCount('CELL_EMAIL_BCON')
+    addText(text)
+    return math.max(1, EndTextCommandLineCount(x, y))
+end
+
+RegisterNetEvent('gmc_basics:notify', function(d)
+    if type(d) ~= 'table' then return end
+    local text = plain(d.description or d.text or '')
+    local title = plain(d.title or '')
+    if title == '' and text == '' then return end
+    -- long messages stay up longer: about 4 s + reading time
+    local ms = math.max(tonumber(d.duration) or 7000, 4000 + #text * 60)
+    table.insert(notes, 1, { title = title, text = text, kind = d.type or 'inform', born = GetGameTimer(), ms = math.min(ms, 20000) })
+    while #notes > MAX_NOTES do table.remove(notes) end
+    PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
+end)
+
+-- prompts: one per script, the newest one shows
+local prompts, promptOrder = {}, {}
+AddEventHandler('gmc_basics:prompt', function(res, text)
+    prompts[res] = text
+    for i, r in ipairs(promptOrder) do if r == res then table.remove(promptOrder, i) break end end
+    if text then table.insert(promptOrder, res) end
+end)
+AddEventHandler('onClientResourceStop', function(res) prompts[res] = nil end)
+
+CreateThread(function()
+    while true do
+        local busy = #notes > 0 or #promptOrder > 0
+        if busy and not IsPauseMenuActive() then
+            local now = GetGameTimer()
+            -- messages, top right, newest on top
+            local W, R = 0.30, noteRight
+            local L = R - W
+            local y = 0.035
+            for i = #notes, 1, -1 do
+                local n = notes[i]
+                if now - n.born > n.ms then table.remove(notes, i) end
+            end
+            for _, n in ipairs(notes) do
+                local age = now - n.born
+                local a = math.floor(255 * math.min(1.0, age / 200, (n.ms - age) / 400))
+                if a > 0 then
+                    local c = COLORS[n.kind] or COLORS.inform
+                    local tx = L + 0.014
+                    local nl = n.text ~= '' and lines(n.text, tx, y, 0.46, tx, R - 0.01) or 0
+                    local h = 0.014 + (n.title ~= '' and 0.036 or 0) + nl * 0.031 + 0.010
+                    DrawRect(L + W / 2, y + h / 2, W, h, 8, 8, 10, math.floor(a * 0.88))
+                    DrawRect(L + 0.0025, y + h / 2, 0.005, h, c[1], c[2], c[3], a)
+                    local ty = y + 0.008
+                    if n.title ~= '' then draw(n.title, tx, ty, 0.55, c, a) ty = ty + 0.036 end
+                    if n.text ~= '' then draw(n.text, tx, ty, 0.46, { 245, 245, 245 }, a, tx, R - 0.01) end
+                    y = y + h + 0.008
+                end
+            end
+            -- prompt, bottom centre
+            local res = promptOrder[#promptOrder]
+            local text = res and prompts[res]
+            if text then
+                local key, rest = tostring(text):match('^%[([^%]]+)%]%s*(.*)$')
+                local t = rest or tostring(text)
+                local BADGE = { E = 'D-pad Right', G = 'D-pad Right', X = 'D-pad Down', Z = 'D-pad Down' }
+                local badge = key and (BADGE[key] or key)
+                local action = badge ~= nil
+                local w = math.min(0.7, 0.03 + #t * 0.0085 + (action and 0.11 or 0))
+                DrawRect(0.5, 0.905, w, 0.058, 8, 8, 10, 215)
+                local x0 = 0.5 - w / 2 + 0.012
+                if action then
+                    DrawRect(x0 + 0.05, 0.905, 0.1, 0.038, 230, 180, 60, 255)
+                    draw(badge, x0 + 0.05, 0.889, 0.42, { 15, 15, 15 }, 255, nil, nil, true)
+                    x0 = x0 + 0.112
+                end
+                draw(t, x0, 0.886, 0.5, { 250, 250, 250 }, 255)
+            end
+            Wait(0)
+        else
+            Wait(100)
+        end
+    end
+end)

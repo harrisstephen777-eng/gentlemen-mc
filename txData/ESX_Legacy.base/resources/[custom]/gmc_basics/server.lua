@@ -45,3 +45,9 @@ lib.callback.register('gmc_basics:balance', function(src)
     if not xPlayer then return false end
     return { cash = xPlayer.getAccount('money').money, bank = xPlayer.getAccount('bank').money }
 end)
+
+-- console only: gmcnote on|off - show a sample message where screenshots can see it
+RegisterCommand('gmcnote', function(src, args)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_basics:noteTest', -1, args[1] ~= 'off')
+end, true)

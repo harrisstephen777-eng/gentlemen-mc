@@ -119,7 +119,7 @@ local function talkToClerk()
     for _, p in ipairs(mine.papers) do if not p.registered then unreg = unreg + 1 end end
     lib.registerContext({ id = 'gmc_ch', title = 'City Hall', options = {
         { title = mine.drive and 'Driver\'s license - you have one' or ('Driver\'s license - $%d'):format(C.DriverLicense.price),
-          description = 'Cars and motorcycles. Short written test (3 questions), then pay. Without one, police can ticket you.',
+          description = 'Cars and motorcycles. Short written test (3 questions), then pay. Without one, police can arrest you and impound your ride.',
           icon = 'id-card', disabled = mine.drive, onSelect = function() buyLicense('drive') end },
         { title = mine.weapon and 'Gun license - you have one' or ('Gun license - $%d'):format(C.GunLicense.price),
           description = 'Lets you buy a pistol at Ammu-Nation. Needs a driver\'s license as ID and a clean background check (not wanted).',
@@ -249,24 +249,36 @@ local function pullOver(veh, plate, why)
     PlayAmbientSpeech1(officer, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
     Wait(1000)
 
+    local isBike = GetVehicleClass(veh) == 8
     local overdue = byPlate[plate] and byPlate[plate].overdue
+    local licensed = isBike and mine.drive_bike or (not isBike and mine.drive)
     local lines = { 'Officer: "License and registration."' }
-    if overdue then lines[#lines + 1] = '"This temporary tag is expired. The vehicle is getting towed. Register it at City Hall, then you can get it out of the impound lot."' end
-    if not mine.drive then lines[#lines + 1] = ('"No driver\'s license either. That\'s a $%d ticket. City Hall does licenses."'):format(C.PullOver.ticket) end
-    if #lines == 1 then lines[#lines + 1] = '"...Everything checks out. Drive safe."' end
+    if overdue then lines[#lines + 1] = '"This temporary tag is expired - this vehicle was never registered."' end
+    if not licensed then lines[#lines + 1] = ('"And you don\'t have a license to drive a %s."'):format(isBike and 'motorcycle' or 'car') end
+    local busted = overdue or not licensed
+    if busted then
+        lines[#lines + 1] = '"Step out of the vehicle. You\'re under arrest. Your ride is going to the impound lot."'
+    else
+        lines[#lines + 1] = '"...Everything checks out. Drive safe."'
+    end
     lib.alertDialog({ header = 'Traffic stop', content = table.concat(lines, '\n\n'), centered = true })
 
-    if overdue then
+    if busted then
         TaskLeaveVehicle(ped, veh, 0)
         Wait(2500)
         DoScreenFadeOut(600) Wait(700)
     end
-    local res = lib.callback.await('gmc_cityhall:pulledOver', false, plate, DoesEntityExist(veh) and NetworkGetNetworkIdFromEntity(veh) or 0)
-    if overdue then
+    local res = lib.callback.await('gmc_cityhall:pulledOver', false, plate, DoesEntityExist(veh) and NetworkGetNetworkIdFromEntity(veh) or 0, isBike)
+    if busted then
         Wait(800) DoScreenFadeIn(800)
-        if res and res.towed then GMC.notify('Police', 'Towed to the impound lot. Register it at City Hall first, then pick it up there.', 'error', 10000) end
+        if res and res.jailed and res.jailed > 0 then
+            GMC.notify('Arrested', ('%d minutes in Bolingbroke and a $%d fine. Your %s is at the impound lot - %s'):format(
+                math.ceil(res.jailed / 60), res.fine or 0, isBike and 'bike' or 'car',
+                overdue and 'register it at City Hall first, then pick it up.' or 'get a license at City Hall before you drive it again.'), 'error', 15000)
+        else
+            GMC.notify('Police', 'Your vehicle was towed to the impound lot.', 'error', 10000)
+        end
     end
-    if res and res.ticket > 0 then GMC.notify('Police', ('Ticket: $%d for driving without a license.'):format(res.ticket), 'error', 8000) end
 
     TaskEnterVehicle(officer, cop, 10000, -1, 1.0, 1, 0)
     Wait(6000)
@@ -284,7 +296,9 @@ CreateThread(function()
             local plate = trim(GetVehicleNumberPlateText(veh))
             local p = byPlate[plate]
             local roll = math.random()
-            if (p and p.overdue and roll < C.PullOver.overdueChance) or (not mine.drive and roll < C.PullOver.noLicenseChance) then
+            local licensed = GetVehicleClass(veh) == 8 and mine.drive_bike or (GetVehicleClass(veh) ~= 8 and mine.drive)
+            if roll < C.PullOver.randomChance or (p and p.overdue and roll < C.PullOver.overdueChance)
+                or (not licensed and roll < C.PullOver.noLicenseChance) then
                 pullOver(veh, plate)
             end
         end
@@ -300,4 +314,34 @@ end)
 
 AddEventHandler('onResourceStop', function(res)
     if res == GetCurrentResourceName() and clerk and DoesEntityExist(clerk) then DeleteEntity(clerk) end
+end)
+
+-- ------------------------------------------------------------ gun license at Ammu-Nation
+CreateThread(function()
+    local shown = false
+    local spot = C.GunCounter.coords.xyz
+    while true do
+        local sleep = 1000
+        local ped = PlayerPedId()
+        local d = #(GetEntityCoords(ped) - spot)
+        if d < 15.0 then sleep = 0 DrawMarker(2, spot.x, spot.y, spot.z, 0, 0, 0, 0, 0, 0, 0.3, 0.2, 0.15, 30, 150, 30, 200, false, false, 0, true, false, false, false) end
+        if d < 1.6 and not IsPedInAnyVehicle(ped, false) and not GMC.isMenuOpen() then
+            if not shown then
+                refresh()
+                GMC.prompt(mine.weapon and 'Gun license counter - you have one' or ('[E] Gun license - $%d'):format(C.GunLicense.price))
+                shown = true
+            end
+            if not mine.weapon and IsControlJustReleased(0, 51) then
+                GMC.prompt(nil) shown = false
+                local yes = GMC.choose(('Gun license - $%d'):format(C.GunLicense.price), {
+                    { label = 'Buy it', value = true, description = 'Needs a driver\'s license as ID and a clean background check (not wanted).' },
+                    { label = 'Not now', value = false },
+                })
+                if yes then buyLicense('weapon') end
+            end
+        elseif shown then
+            GMC.prompt(nil) shown = false
+        end
+        Wait(sleep)
+    end
 end)

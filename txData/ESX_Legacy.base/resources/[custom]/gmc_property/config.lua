@@ -14,6 +14,9 @@ Config.Impound = {
     spawn = vector4(401.9, -1647.4, 29.2, 323.3),
 }
 
+-- Phone "Rides" app: a driver brings a vehicle from your garage to the nearest road.
+Config.Delivery = { fee = 200 }
+
 -- HOUSES: walk up to the door. Every house comes with a stash and a garage at the door.
 -- All use the same studio-apartment interior (each house is its own private copy).
 Config.Houses = {

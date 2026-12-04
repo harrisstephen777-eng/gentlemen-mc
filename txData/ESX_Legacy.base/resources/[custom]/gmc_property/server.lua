@@ -124,7 +124,10 @@ lib.callback.register('gmc_property:takeOut', function(src, plate, where)
     local row = MySQL.single.await('SELECT vehicle, stored FROM owned_vehicles WHERE owner = ? AND TRIM(plate) = ?', { xPlayer.identifier, plate })
     if not row then return false, 'Not your vehicle.' end
     if out[plate] then return false, 'That one is already out. It\'s marked on your map.' end
-    if where == 'impound' then
+    if where == 'delivery' then -- phone "Rides" app: a driver brings it from your garage
+        if row.stored ~= 1 then return false, 'Only a vehicle parked in a garage can be delivered. Check the impound lot.' end
+        if not charge(xPlayer, Config.Delivery.fee, 'Vehicle delivery') then return false, ('Delivery is $%d.'):format(Config.Delivery.fee) end
+    elseif where == 'impound' then
         if #(pos(src) - Config.Impound.point) > 20.0 then return false, 'Go to the impound lot.' end
         if row.stored == 1 then return false, 'That one is in your garage.' end
         local okU, unreg = pcall(function() return exports.gmc_cityhall:IsUnregistered(plate) end)
@@ -190,11 +193,11 @@ local function bucketFor(identifier)
     return buckets[identifier]
 end
 
-lib.callback.register('gmc_property:buyHouse', function(src, houseId)
+lib.callback.register('gmc_property:buyHouse', function(src, houseId, fromPhone)
     local xPlayer = xp(src)
     local h = HOUSES[houseId]
     if not xPlayer or not h then return false, 'Not for sale.' end
-    if #(pos(src) - h.door) > 10.0 then return false, 'Go to the front door.' end
+    if not fromPhone and #(pos(src) - h.door) > 10.0 then return false, 'Go to the front door.' end
     local mine = owned[xPlayer.identifier] or {}
     if mine[houseId] then return false, 'You already own this place.' end
     local count = 0

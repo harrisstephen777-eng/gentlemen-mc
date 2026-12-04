@@ -106,3 +106,17 @@ AddEventHandler('playerDropped', function()
     if j then saveJail(j.identifier, j.remaining) end
     jailed[source] = nil
 end)
+
+-- server console only: report everyone's health and patch them up where they stand
+RegisterCommand('gmcheal', function(src)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_law:debugHeal', -1)
+end, true)
+
+-- other scripts (traffic stops): send a player to jail for this many seconds
+exports('Jail', function(src, seconds)
+    local xPlayer = ESX.GetPlayerFromId(src)
+    if not xPlayer or jailed[src] then return false end
+    startJail(src, xPlayer.identifier, math.floor(seconds))
+    return true
+end)

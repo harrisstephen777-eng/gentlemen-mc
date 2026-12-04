@@ -93,8 +93,14 @@ end
 
 function GMC.removeBlip(b) if b and DoesBlipExist(b) then RemoveBlip(b) end end
 
+-- Messages and prompts are drawn big by gmc_basics (see its client.lua).
 function GMC.notify(title, text, kind, ms)
-    lib.notify({ title = title, description = text, type = kind or 'inform', duration = ms or 7000 })
+    TriggerEvent('gmc_basics:notify', { title = title, description = text, type = kind or 'inform', duration = ms or 7000 })
+end
+if lib then
+    lib.notify = function(d) TriggerEvent('gmc_basics:notify', d) end
+    lib.showTextUI = function(text) TriggerEvent('gmc_basics:prompt', GetCurrentResourceName(), text) end
+    lib.hideTextUI = function() TriggerEvent('gmc_basics:prompt', GetCurrentResourceName(), nil) end
 end
 
 -- One on-screen prompt per resource. Only hides text this resource showed,
@@ -103,7 +109,7 @@ local shownText = nil
 function GMC.prompt(text)
     if text == shownText then return end
     shownText = text
-    if text then lib.showTextUI(text, { position = 'left-center' }) else lib.hideTextUI() end
+    TriggerEvent('gmc_basics:prompt', GetCurrentResourceName(), text)
 end
 
 function GMC.gameTime() return GlobalState.gmcTime end
