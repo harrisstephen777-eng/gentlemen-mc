@@ -202,8 +202,9 @@ local function spawnShowBikes()
     local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
     for i, b in ipairs(d.bikes) do
         if loadModel(b.model, 15000) then
-            local x, y = besideEarl(2.0 + i * 1.6, 1.0) -- west of Earl, clear of the slanted back fence
-            local v = CreateVehicle(b.model, x, y, z + 0.5, d.coords.w + 90.0, false, false)
+            -- side by side (wheels pointing the same way), 1.8 m apart, west of Earl
+            local x, y = besideEarl(2.0 + i * 1.8, 1.0)
+            local v = CreateVehicle(b.model, x, y, z + 0.5, d.coords.w, false, false)
             SetVehicleOnGroundProperly(v)
             SetVehicleDoorsLocked(v, 2)
             FreezeEntityPosition(v, true)
@@ -236,7 +237,7 @@ local function spawnShowBikes()
             for _, x in ipairs(row.xs or {}) do park(models[math.random(#models)], x, row.y, row.heading) end
             for _, sp in ipairs(row.spots or {}) do park(models[math.random(#models)], sp[1], sp[2], row.heading) end
         end
-        for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w + 90.0) end
+        for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w) end -- side by side like the others
     end
     print(('[gmc_story] Earl\'s lot: %d vehicles on display'):format(#earlShow))
     -- sanity check: a fence between the middle of the lot and a vehicle = it's outside

@@ -50,7 +50,7 @@ Config.Arc0 = {
             carModels = { `emperor`, `primo`, `washington`, `tornado`, `manana`, `glendale`, `regina`, `asea`, `ingot`,
                 `stanier`, `minivan`, `sadler`, `bobcatxl`, `rancherxl`, `peyote`, `buccaneer`, `virgo`, `blista` },
             extraBikes = { -- parked in the aisle by the three Earl sells
-                { model = `sanchez`, x = -55.0, y = -1690.5 }, { model = `pcj`, x = -56.6, y = -1690.5 },
+                { model = `sanchez`, x = -55.6, y = -1691.0 }, { model = `pcj`, x = -57.4, y = -1691.0 },
             },
             colors = { 0, 1, 4, 12, 27, 29, 38, 64, 70, 88, 111, 112, 131, 134, 145 },
             -- what Earl does at each vehicle (one picked at random each stop)
