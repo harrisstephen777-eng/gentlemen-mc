@@ -7,6 +7,7 @@ for _, g in ipairs(C.Gangs) do GANG[g.id] = g end
 local function say(text, kind, title) GMC.notify(title or 'Gangs', text, kind or 'inform', 10000) end
 
 local feudFor = nil
+local releaseOpen = nil
 local tagged = {}            -- ped -> { key, role }  (people in a feud; their deaths are counted)
 
 local function gangState(id)
@@ -411,6 +412,20 @@ local function alive(list)
     return n
 end
 
+local _, HOLDREL = AddRelationshipGroup('GMC_GANGS_HOLD')
+local PRISON_GUARD = `s_m_m_prisguard_01`
+local function lawNear(pos)
+    if GetPlayerWantedLevel(PlayerId()) > 0 then return true end
+    for _, ped in ipairs(GetGamePool('CPed')) do
+        if not IsPedAPlayer(ped) and not IsPedDeadOrDying(ped, true) then
+            local t = GetPedType(ped)
+            if (t == 6 or t == 27 or t == 29 or GetEntityModel(ped) == PRISON_GUARD) and #(GetEntityCoords(ped) - pos) < C.LawNear then return true end
+        end
+    end
+    return false
+end
+local warnedHold, warnedReckless = {}, {}
+
 local function fighter(key, at, role)
     local p = walkable(at, role == 'member' and 35 or 15)
     if not p then return nil end
@@ -420,11 +435,35 @@ local function fighter(key, at, role)
     return ped
 end
 
-local function hostile(peds)
+local function hostile(peds, v, key, name)
     SetRelationshipBetweenGroups(5, CLUBREL, `PLAYER`)
     SetRelationshipBetweenGroups(5, `PLAYER`, CLUBREL)
+    SetRelationshipBetweenGroups(3, HOLDREL, `PLAYER`)
+    SetRelationshipBetweenGroups(3, `PLAYER`, HOLDREL)
+    local me = GetEntityCoords(PlayerPedId())
+    local law = lawNear(me)
+    local hold = law and (v or 0) < C.Reckless
+    if key and law then
+        local close = false
+        for _, p in ipairs(peds) do if DoesEntityExist(p) and #(GetEntityCoords(p) - me) < 60.0 then close = true break end end
+        if close and hold and not warnedHold[key] then
+            warnedHold[key] = true
+            say(('The %s are watching you - but they won\'t try anything with the law this close.'):format(name or 'crew'), 'warning')
+        elseif close and not hold and not warnedReckless[key] then
+            warnedReckless[key] = true
+            say(('The %s don\'t care who\'s watching. They\'re coming anyway.'):format(name or 'crew'), 'error')
+        end
+    end
     for i, p in ipairs(peds) do
-        if DoesEntityExist(p) and not IsPedInCombat(p, PlayerPedId()) then
+        if DoesEntityExist(p) and not IsPedDeadOrDying(p, true) then
+            SetPedRelationshipGroupHash(p, hold and HOLDREL or CLUBREL)
+        end
+        if hold and DoesEntityExist(p) and IsPedInCombat(p, PlayerPedId()) then
+            ClearPedTasks(p)
+            TaskWanderInArea(p, GetEntityCoords(p).x, GetEntityCoords(p).y, GetEntityCoords(p).z, 15.0, 2.0, 3.0)
+        elseif hold then
+            -- keep their distance
+        elseif DoesEntityExist(p) and not IsPedInCombat(p, PlayerPedId()) then
             if not HasPedGotWeapon(p, `WEAPON_PISTOL`, false) and not HasPedGotWeapon(p, `WEAPON_MICROSMG`, false) then
                 GiveWeaponToPed(p, i % 2 == 0 and `WEAPON_MICROSMG` or `WEAPON_PISTOL`, 250, false, true)
             end
@@ -491,15 +530,36 @@ CreateThread(function()
                         local ped = fighter(f.key, at, 'member')
                         if ped then sq.peds[#sq.peds + 1] = ped end
                     end
-                    hostile(sq.peds)
+                    hostile(sq.peds, f.violence, f.key, f.name)
                 elseif d > 240.0 and sq then
                     for _, ped in ipairs(sq.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
                     squads[f.key] = nil
                 end
             end
         end
+        local rel = releaseOpen()
+        for _, f in ipairs(S and S.feuds or {}) do
+            local gk = f.key .. '@gate'
+            local sq = squads[gk]
+            local d = #(p - C.Jail.gate)
+            if rel and (f.left or 0) > 0 and d < 160.0 then
+                if not sq then
+                    sq = { peds = {}, gate = true }
+                    squads[gk] = sq
+                    for _ = 1, math.min(4, f.left) do
+                        local ped = fighter(f.key, C.Jail.gate, 'member')
+                        if ped then sq.peds[#sq.peds + 1] = ped end
+                    end
+                end
+                alive(sq.peds)
+                hostile(sq.peds, f.violence, f.key, f.name)
+            elseif sq and (not rel or d > 240.0) then
+                for _, ped in ipairs(sq.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
+                squads[gk] = nil
+            end
+        end
         for key, sq in pairs(squads) do
-            local f = feudFor(key)
+            local f = feudFor((key:gsub('@gate$', '')))
             if not f or (f.left or 0) <= 0 then
                 for _, ped in ipairs(sq.peds) do if DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) tagged[ped] = nil end end
                 squads[key] = nil
@@ -508,18 +568,24 @@ CreateThread(function()
         -- somebody rebuilding a crew you wiped out
         for _, dd in ipairs(S and S.dead or {}) do
             if dd.stage == 'rebuilding' and dd.at then
-                local at = vector3(dd.at.x, dd.at.y, dd.at.z)
-                local d = #(p - at)
+                local atGate = releaseOpen() ~= nil
+                local at = atGate and (C.Jail.gate + vector3(math.random(-20, 20), math.random(-20, 20), 0.0)) or vector3(dd.at.x, dd.at.y, dd.at.z)
+                local d = #(p - (atGate and C.Jail.gate or at))
                 local rb = rebuilds[dd.key]
+                if rb and rb.gate ~= atGate then
+                    for _, ped in ipairs(rb.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
+                    rebuilds[dd.key], rb = nil, nil
+                end
                 if d < 160.0 then
                     if not rb then
-                        rb = { peds = {} }
+                        rb = { peds = {}, gate = atGate }
+                        if atGate then say(('%s from the %s is at the gate, recruiting.'):format(dd.leader, dd.name), 'warning') end
                         rebuilds[dd.key] = rb
                         if dd.leaderAlive then rb.leader = fighter(dd.key, at, 'leader') if rb.leader then rb.peds[#rb.peds + 1] = rb.leader end end
                         for _ = 1, dd.recruits do local ped = fighter(dd.key, at, 'recruit') if ped then rb.peds[#rb.peds + 1] = ped end end
                     end
                     alive(rb.peds)
-                    hostile(rb.peds)
+                    hostile(rb.peds, dd.violence, dd.key, dd.name)
                 elseif d > 240.0 and rb then
                     for _, ped in ipairs(rb.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
                     rebuilds[dd.key] = nil
@@ -534,6 +600,157 @@ CreateThread(function()
             end
         end
     end
+end)
+
+-- ------------------------------------------------------------------ Bolingbroke lets people out every morning
+local excons = { day = nil, peds = {}, talked = {} }
+
+releaseOpen = function()
+    local rel, t = GlobalState.gmcRelease, GlobalState.gmcTime
+    if not rel or not t then return nil end
+    local m = t.abs * 1440 + t.hour * 60 + t.minute
+    if t.abs == rel.day and m < rel.untilMin then return rel end
+end
+
+local function nameOf(ped)
+    if GetResourceState('gmc_undercover') == 'started' then
+        local ok, n = pcall(function() return exports.gmc_undercover:NameOf(ped) end)
+        if ok and n then return n end
+    end
+    return 'him'
+end
+
+local function talkExcon(ped)
+    excons.talked[ped] = true
+    local name = nameOf(ped)
+    local opts = {}
+    local own = GetResourceState('gmc_myclub') == 'started' and exports.gmc_myclub:HasClub()
+    if own then opts[#opts + 1] = { label = ('Offer %s a patch in %s'):format(name, own), value = 'own' }
+    elseif S and S.club then opts[#opts + 1] = { label = ('Bring %s around to %s'):format(name, S.club), value = 'club', description = 'Your club gets a prospect, you get the credit.' } end
+    if S and S.myGang then opts[#opts + 1] = { label = ('Bring %s to the %s'):format(name, GANG[S.myGang].name), value = 'gang' } end
+    if #opts == 0 then
+        say(('%s: "You ain\'t with nobody? Then what do you want with me?"'):format(name), 'inform', 'Bolingbroke')
+        return
+    end
+    opts[#opts + 1] = { label = 'Never mind', value = nil }
+    local pick = GMC.choose(('%s - just got out'):format(name), opts)
+    if not pick then excons.talked[ped] = nil return end
+    TaskTurnPedToFaceEntity(ped, PlayerPedId(), 1500)
+    local yes
+    if pick == 'own' then
+        yes = exports.gmc_myclub:AskExcon(ped)
+    else
+        local ok, msg, scared = lib.callback.await('gmc_gangs:excon', false, pick)
+        if ok and msg then say(msg, 'success', 'Bolingbroke') yes = true
+        elseif ok and scared then say(('%s: "The %s? I heard what they do to people. I just got out - I ain\'t going back in a box."'):format(name, scared), 'inform', 'Bolingbroke')
+        elseif ok then say(('%s: "I just got out. Let me breathe."'):format(name), 'inform', 'Bolingbroke')
+        else say(msg, 'error', 'Bolingbroke') end
+    end
+    if yes then TaskWanderStandard(ped, 10.0, 10) end
+end
+
+CreateThread(function()
+    local shown = nil
+    while true do
+        local sleep = 1500
+        local rel = releaseOpen()
+        local p = GetEntityCoords(PlayerPedId())
+        local gate = C.Jail.gate
+        local prompt, target = nil, nil
+        if rel and #(p - gate) < 150.0 then
+            if excons.day ~= rel.day then
+                excons = { day = rel.day, peds = {}, talked = {} }
+                for i = 1, rel.count do
+                    local m = C.Jail.models[(rel.seed + i) % #C.Jail.models + 1]
+                    if GMC.loadModel(m) then
+                        local at = walkable(gate, 10) or gate
+                        local ped = CreatePed(4, m, at.x, at.y, at.z, 270.0, false, true)
+                        SetModelAsNoLongerNeeded(m)
+                        TaskWanderInArea(ped, gate.x, gate.y, gate.z, 30.0, 4.0, 6.0)
+                        excons.peds[#excons.peds + 1] = ped
+                    end
+                end
+            end
+            sleep = 0
+            if not IsPedInAnyVehicle(PlayerPedId(), false) and not GMC.isMenuOpen() then
+                for _, ped in ipairs(excons.peds) do
+                    if DoesEntityExist(ped) and not excons.talked[ped] and not IsPedDeadOrDying(ped, true) and #(GetEntityCoords(ped) - p) < 2.5 then
+                        prompt, target = ('[E] Talk to %s (just got out)'):format(nameOf(ped)), ped
+                        break
+                    end
+                end
+            end
+        elseif excons.day and #excons.peds > 0 and (not rel or #(p - gate) > 250.0) then
+            for _, ped in ipairs(excons.peds) do if DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) end end
+            excons.peds = {}
+        end
+        if prompt then
+            if shown ~= prompt then GMC.prompt(prompt) shown = prompt end
+            if IsControlJustReleased(0, C.ActionKey) then GMC.prompt(nil) shown = nil talkExcon(target) end
+        elseif shown then GMC.prompt(nil) shown = nil end
+        Wait(sleep)
+    end
+end)
+
+-- ------------------------------------------------------------------ they paid somebody to let them get close to you
+local _, SNEAKREL = AddRelationshipGroup('GMC_GANGS_SNEAK')
+
+RegisterNetEvent('gmc_gangs:sneak', function(key, name, n, hostName, how, v)
+    local me = PlayerPedId()
+    local here = GetEntityCoords(me)
+    local fwd = GetEntityForwardVector(me)
+    SetRelationshipBetweenGroups(3, SNEAKREL, `PLAYER`)
+    SetRelationshipBetweenGroups(3, `PLAYER`, SNEAKREL)
+    local peds = {}
+    for i = 1, n do
+        local base = vector3(here.x - fwd.x * 55.0 + math.random(-15, 15), here.y - fwd.y * 55.0 + math.random(-15, 15), here.z)
+        local p = walkable(base, 10)
+        local ped = p and biker(p, 0.0, key)
+        if ped then
+            SetPedRelationshipGroupHash(ped, SNEAKREL)
+            GiveWeaponToPed(ped, i % 2 == 0 and `WEAPON_MICROSMG` or `WEAPON_PISTOL`, 250, false, false)
+            SetCurrentPedWeapon(ped, `WEAPON_UNARMED`, true)
+            SetBlockingOfNonTemporaryEvents(ped, true)
+            tagged[ped] = { key = key, role = 'member' }
+            peds[#peds + 1] = ped
+        end
+    end
+    if #peds == 0 then return end
+    CreateThread(function()
+        local started, sprung = GetGameTimer(), false
+        while not sprung and GetGameTimer() - started < 240000 do
+            local ped = PlayerPedId()
+            local pp = GetEntityCoords(ped)
+            local living = 0
+            for _, e in ipairs(peds) do
+                if DoesEntityExist(e) and not IsPedDeadOrDying(e, true) then
+                    living = living + 1
+                    local d = #(GetEntityCoords(e) - pp)
+                    local provoked = IsPlayerFreeAimingAtEntity(PlayerId(), e) or HasEntityBeenDamagedByEntity(e, ped, true)
+                    if provoked or (d < C.Sneak.spring and ((v or 0) >= C.Reckless or not lawNear(pp))) then sprung = true end
+                    if not sprung then TaskGoToEntity(e, ped, -1, 3.0, 1.2, 1073741824, 0) end
+                end
+            end
+            if living == 0 then return end
+            if not sprung then Wait(2500) end
+        end
+        if not sprung then
+            for _, e in ipairs(peds) do if DoesEntityExist(e) then SetPedAsNoLongerNeeded(e) end end
+            return
+        end
+        SetRelationshipBetweenGroups(5, SNEAKREL, `PLAYER`)
+        SetRelationshipBetweenGroups(5, `PLAYER`, SNEAKREL)
+        for i, e in ipairs(peds) do
+            if DoesEntityExist(e) and not IsPedDeadOrDying(e, true) then
+                SetBlockingOfNonTemporaryEvents(e, false)
+                SetCurrentPedWeapon(e, i % 2 == 0 and `WEAPON_MICROSMG` or `WEAPON_PISTOL`, true)
+                TaskCombatPed(e, PlayerPedId(), 0, 16)
+            end
+        end
+        PlaySoundFrontend(-1, 'CHECKPOINT_MISSED', 'HUD_MINI_GAME_SOUNDSET', true)
+        say(('%s! The %s %s to let them get close to you.'):format(name, how == 'paid' and 'paid off' or 'got the nod from', hostName), 'error', 'Ambush')
+        CreateThread(function() Wait(240000) for _, e in ipairs(peds) do if DoesEntityExist(e) then SetPedAsNoLongerNeeded(e) end end end)
+    end)
 end)
 
 -- ------------------------------------------------------------------ phone "Gangs" app
@@ -585,6 +802,11 @@ exports('PhoneRows', function()
         rows[#rows + 1] = { label = ('%s (%s)'):format(g.name, g.hood), id = 'gang:' .. g.id, dim = st.stance == 'enemy', info = mine .. side }
     end
     for i = 1, math.min(4, #S.news) do rows[#rows + 1] = { label = 'Street news', info = S.news[i], dim = true } end
+    if releaseOpen() then
+        rows[#rows + 1] = { label = '! Bolingbroke is letting people out now', id = 'place:jail', info = 'Nobody wants to join a club on the street - people fresh out of prison do. Select for a route to the gate.' }
+    else
+        rows[#rows + 1] = { label = 'Bolingbroke gate', id = 'place:jail', dim = true, info = ('Every morning at %d AM they let people out. That\'s where clubs and gangs find recruits.'):format(C.Jail.hour) }
+    end
     return rows
 end)
 
@@ -596,6 +818,7 @@ exports('PhoneSelect', function(id)
         return
     end
     local pk = id:match('^place:(.+)$')
+    if pk == 'jail' then SetNewWaypoint(C.Jail.gate.x, C.Jail.gate.y) say('Route set to the Bolingbroke gate.', 'success', 'Bolingbroke') return end
     if pk then
         local f = feudFor(pk) or deadFor(pk)
         if f and f.at then SetNewWaypoint(f.at.x, f.at.y) say('Route set. Bring a lot of ammo.', 'warning', f.name) end
@@ -619,5 +842,6 @@ AddEventHandler('onResourceStop', function(res)
     clearMeeting()
     clearList(squads)
     clearList(rebuilds)
+    for _, ped in ipairs(excons.peds or {}) do if DoesEntityExist(ped) then DeleteEntity(ped) end end
     if meetBlip then RemoveBlip(meetBlip) end
 end)

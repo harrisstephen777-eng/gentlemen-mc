@@ -127,6 +127,17 @@ lib.callback.register('gmc_myclub:recruit', function(src, model)
     return true, nick
 end)
 
+-- Somebody who just walked out of Bolingbroke (gmc_gangs): far more willing
+lib.callback.register('gmc_myclub:recruitExcon', function(src, model)
+    local x = xp(src)
+    local c = x and clubs[x.identifier]
+    if not c then return false, 'You don\'t run a club.' end
+    if math.random(100) > Config.ExconChance then return true, false end
+    local ok, nick = addMember(src, tonumber(model) or 0)
+    if not ok then return false, nick end
+    return true, nick
+end)
+
 -- A stranger walks up and asks to join. The server decides when one may come.
 lib.callback.register('gmc_myclub:mayApproach', function(src)
     local x = xp(src)

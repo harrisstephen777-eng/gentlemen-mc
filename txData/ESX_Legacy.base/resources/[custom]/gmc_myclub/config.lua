@@ -100,12 +100,15 @@ Config.Colors = {
 Config.Ranks = { [0] = 'Prospect', [1] = 'Patched Member', [2] = 'Road Captain', [3] = 'Sergeant at Arms', [4] = 'Vice President' }
 
 -- Recruiting
-Config.RecruitBaseChance = 30      -- % when you ask a stranger
-Config.RecruitPerMember = 1        -- +% per member you already have (a bigger club is more attractive)
-Config.RecruitMaxChance = 65
+-- Most people in the city want to stay respectable citizens: strangers rarely say yes.
+-- People walking out of Bolingbroke are a different story (gmc_gangs, every morning at 9).
+Config.RecruitBaseChance = 6       -- % when you ask a stranger
+Config.RecruitPerMember = 0.2      -- +% per member you already have (a bigger club is more attractive)
+Config.RecruitMaxChance = 15
+Config.ExconChance = 70           -- % for someone who just got out of Bolingbroke
 Config.RecruitCooldownSec = 15     -- between asks
 Config.ApproachEveryMin = 6        -- real minutes between strangers walking up to ask to join (at most)
-Config.ApproachChance = 35         -- % chance each time that check comes up
+Config.ApproachChance = 8          -- % chance each time that check comes up
 
 Config.RiderBikes = { `daemon`, `hexer`, `zombiea`, `bagger`, `wolfsbane` }
 

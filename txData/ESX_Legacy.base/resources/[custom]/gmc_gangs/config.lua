@@ -54,6 +54,14 @@ Config.Violence = {
     rust_devils = 0.75, iron_saints = 0.35, black_vultures = 0.65,
     steel_pilgrims = 0.25, coyote_kings = 0.50, grim_wardens = 0.90,
 }
+-- The gangs too. And the more violent a crew is, the harder it is for them to recruit anywhere:
+-- every would-be recruit has a (violence x RecruitFear) chance of saying no on top of everything else.
+Config.GangViolence = { crowns = 0.50, dukes = 0.35, lobos = 0.65, reapers = 0.85, hermanos = 0.45 }
+Config.RecruitFear = 0.6
+-- Crews this violent or worse don't care who's watching: they'll shoot with police around, even at the
+-- prison gate when they're recruiting there. Calmer crews hold off while the law is close.
+Config.Reckless = 0.6
+Config.LawNear = 70.0
 Config.Meeting = {
     hours = 12,                      -- game hours to show up at the clubhouse when your club summons you
     standingLoss = 60,               -- standing with the club you walk away from
@@ -71,7 +79,28 @@ Config.Feud = {
     gangSize = { 18, 30 },           -- members per gang (clubs' sizes come from gmc_turf)
     onScene = 8,                     -- most of them on their feet at once (more keep coming)
     rebuildAt = 10,                  -- recruits needed to bring it back
-    recruitEveryHours = 3,           -- game hours per new recruit (while the recruiter lives)
+    recruitEveryHours = 3,           -- every this many game hours the recruiter tries the street...
+    streetChance = 0.25,             -- ...and usually gets nowhere: people want to stay respectable
+    jailRecruits = { 1, 3 },         -- what a recruiter picks up at the Bolingbroke gate each morning
     stepUpHours = 24,                -- recruiter dead but recruits left: one of them steps up after this
     leaders = { 'Knuckles', 'Smoke', 'Lefty', 'Junior', 'Dutch', 'Bones', 'Preacher', 'Ace', 'Tank', 'Shadow', 'Rook', 'Cutter' },
+}
+
+-- Bolingbroke lets people out every morning. Nobody's waiting for most of them - so that's
+-- where every club and gang (and you) finds recruits.
+Config.Jail = {
+    gate = vector3(1846.0, 2585.8, 45.67), hour = 9, hours = 3,   -- released at 9 AM, hang around 3 game hours
+    count = { 5, 9 },
+    gangGrowth = { 0, 2 }, gangMax = 35,
+    models = { `a_m_y_methhead_01`, `a_m_m_salton_01`, `a_m_y_stwhi_01`, `a_m_m_eastsa_02`, `a_m_y_soucent_02`, `a_m_m_skidrow_01`, `a_m_y_salton_01`, `a_m_m_tramp_01` },
+}
+
+-- A club or gang that wants you dead pays (or asks permission from) whoever's turf you're on,
+-- and sneaks people in to get you. They walk up like anybody else - until they don't.
+Config.Sneak = {
+    checkSec = 60,                   -- how often they check where you are (real seconds)
+    chance = 0.15,                   -- each check while you're at another club's clubhouse or a gang's hood
+    cooldownMin = 20,                -- real minutes between tries
+    near = 90.0,                     -- how close to a clubhouse counts as "being there"
+    spring = 7.0,                    -- they pull their guns this close (or when you aim at one)
 }

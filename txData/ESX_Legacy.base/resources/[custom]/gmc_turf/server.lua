@@ -632,7 +632,12 @@ end
 local function dailyTick(day)
     -- clubs grow (or don't)
     for id, wc in pairs(W.clubs) do
-        if id ~= dominantKey() and not W.wiped[id] then wc.members = math.min(CW.maxMembers, wc.members + rnd(CW.growth)) end
+        if id ~= dominantKey() and not W.wiped[id] then
+            local okV, v = pcall(function() return exports.gmc_gangs:Violence(id) end)
+            local n = rnd(CW.growth)
+            if n > 0 and okV and v and math.random() < v * 0.6 then n = 0 end -- people are scared of them
+            wc.members = math.min(CW.maxMembers, wc.members + n)
+        end
     end
     if turf.kind == 'npc' then
         if not W.wiped[HOME.id] then
@@ -817,5 +822,20 @@ exports('SetClubMembers', function(id, n, wiped)
         W.clubs[id].members = n
         if wiped then W.clubs[id].stance = 'neutral' end
     end
+    saveWorld()
+end)
+
+-- gmc_gangs: Bolingbroke let people out this morning - the clubs were waiting at the gate
+-- violence: { clubId = 0..1 }, fear: how much violence scares recruits off
+local function joins(id, n, violence, fear)
+    local k = 0
+    for _ = 1, n do if math.random() >= ((violence or {})[id] or 0.3) * (fear or 0.6) then k = k + 1 end end
+    return k
+end
+exports('JailRelease', function(violence, fear)
+    for id, wc in pairs(W.clubs) do
+        if not W.wiped[id] then wc.members = math.min(CW.maxMembers, wc.members + joins(id, math.random(0, 2), violence, fear)) end
+    end
+    if turf.kind == 'npc' and not W.wiped[HOME.id] then turf.members = (turf.members or 0) + joins(HOME.id, math.random(0, 2), violence, fear) save() end
     saveWorld()
 end)

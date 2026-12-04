@@ -860,7 +860,7 @@ exports('AskToJoin', function(ped)
         TaskWanderStandard(ped, 10.0, 10)
         SetPedAsNoLongerNeeded(ped)
     else
-        local lines = { '"Bikers? Not my scene, man."', '"I got a family, I can\'t."', '"Never heard of you. Prove yourself first."', '"Maybe when your club is bigger."', '"No thanks."' }
+        local lines = { '"I\'m a respectable citizen. No."', '"I got a job and a mortgage, man."', '"Bikers? Not my scene, man."', '"I got a family, I can\'t."', '"Never heard of you. Prove yourself first."', '"Maybe when your club is bigger."', '"No thanks."' }
         GMC.notify(club.name, lines[math.random(#lines)], 'inform')
     end
 end)
@@ -1123,3 +1123,16 @@ end)
 
 -- For the main menu: only show "My own club" if you founded one.
 exports('HasClub', function() return club ~= nil and club ~= false end)
+
+-- gmc_gangs: someone who just walked out of Bolingbroke
+exports('AskExcon', function(ped)
+    if not club then return nil end
+    local ok, result = lib.callback.await('gmc_myclub:recruitExcon', false, GetEntityModel(ped))
+    if not ok then GMC.notify(club.name, result, 'error') return nil end
+    if result then
+        GMC.notify(club.name, ('"Three years inside and nobody came for me. You did. I\'m in." Welcome your new Prospect, "%s".'):format(result), 'success', 10000)
+        return true
+    end
+    GMC.notify(club.name, '"I just got out. I need a minute to breathe."', 'inform')
+    return false
+end)

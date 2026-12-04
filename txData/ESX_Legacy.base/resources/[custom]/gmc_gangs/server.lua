@@ -31,7 +31,7 @@ local function clubNames() local ok, n = pcall(function() return exports.gmc_tur
 local function product(item) local ok, p = pcall(function() return exports.gmc_turf:ProductInfo(item) end) return ok and p or nil end
 local function isOwn(key) return key and key:sub(1, 4) == 'own:' end
 local function violence(key)
-    if key and key:sub(1, 5) == 'gang:' then return FD.gangViolence end
+    if key and key:sub(1, 5) == 'gang:' then return C.GangViolence[key:sub(6)] or FD.gangViolence end
     return C.Violence[key] or 0.3
 end
 local function violenceText(v)
@@ -91,7 +91,11 @@ MySQL.ready(function()
 end)
 
 -- ------------------------------------------------------------------ feuds: kill them all, or they keep coming
+local jailRelease, willJoin
 local function isGangKey(key) return key:sub(1, 5) == 'gang:' end
+-- a would-be recruit says yes this often: violent crews scare people off
+willJoin = function(key) return math.random() >= violence(key) * C.RecruitFear end
+exports('Violence', function(key) return violence(key) end)
 local function gangOfKey(key) return GANG[key:sub(6)] end
 local function keyName(key)
     if isGangKey(key) then local g = gangOfKey(key) return g and g.name or key end
@@ -182,6 +186,117 @@ local function rebuilt(key)
         end
     end
 end
+
+-- ------------------------------------------------------------------ Bolingbroke lets people out
+local exconTaken = {}   -- identifier -> count this release
+jailRelease = function(t)
+    G.lastRelease = t.abs
+    exconTaken = {}
+    local n = math.random(C.Jail.count[1], C.Jail.count[2])
+    GlobalState.gmcRelease = { day = t.abs, untilMin = t.abs * 1440 + (C.Jail.hour + C.Jail.hours) * 60, count = n, seed = math.random(1, 99999) }
+    -- every crew that's rebuilding has somebody waiting at the gate
+    for key, d in pairs(G.dead) do
+        if d.stage == 'rebuilding' and d.leaderAlive then
+            local k = 0
+            for _ = 1, math.random(FD.jailRecruits[1], FD.jailRecruits[2]) do if willJoin(key) then k = k + 1 end end
+            d.recruits = d.recruits + k
+            for _, identifier in ipairs(d.enemies or {}) do
+                local s = srcOf(identifier)
+                if s then notify(s, keyName(key), ('%s was waiting at the Bolingbroke gate this morning and drove off with %d new recruits. %d of %d.')
+                    :format(d.leader, k, math.min(d.recruits, FD.rebuildAt), FD.rebuildAt), 'warning') end
+            end
+            if d.recruits >= FD.rebuildAt then rebuilt(key) end
+        end
+    end
+    for _, g in ipairs(C.Gangs) do
+        if not gangGone(g.id) then
+            local k = 0
+            for _ = 1, math.random(C.Jail.gangGrowth[1], C.Jail.gangGrowth[2]) do if willJoin('gang:' .. g.id) then k = k + 1 end end
+            G.size[g.id] = math.min(C.Jail.gangMax, (G.size[g.id] or 0) + k)
+        end
+    end
+    pcall(function() exports.gmc_turf:JailRelease(C.Violence, C.RecruitFear) end)
+    news(('Bolingbroke let %d people out this morning. The clubs and gangs were waiting at the gate.'):format(n))
+end
+
+-- you talked someone fresh out of Bolingbroke into riding with your club or your set
+lib.callback.register('gmc_gangs:excon', function(src, choice)
+    local x = xp(src)
+    if not x then return false, 'Huh?' end
+    local rel = GlobalState.gmcRelease
+    if not rel or absMin(now()) > rel.untilMin then return false, 'They\'re all gone.' end
+    if #(GetEntityCoords(GetPlayerPed(src)) - C.Jail.gate) > 200.0 then return false, 'Huh?' end
+    exconTaken[x.identifier] = (exconTaken[x.identifier] or 0) + 1
+    if exconTaken[x.identifier] > 10 then return false, 'That\'s everybody worth asking.' end
+    local forKey = choice == 'gang' and G.members[x.identifier] and ('gang:' .. G.members[x.identifier].gang) or (clubOf(src) or {}).key
+    if math.random() > 0.7 or (forKey and not willJoin(forKey)) then
+        local scary = forKey and violence(forKey) >= 0.6
+        return true, false, scary and keyName(forKey) or nil
+    end
+    if choice == 'gang' then
+        local m = G.members[x.identifier]
+        if not m or gangGone(m.gang) then return false, 'You\'re not in a gang.' end
+        G.size[m.gang] = math.min(C.Jail.gangMax + 10, (G.size[m.gang] or 0) + 1)
+        addRep(x.identifier, m.gang, 3)
+        save()
+        return true, ('"The %s? Yeah. I need people right now." The set just got bigger.'):format(GANG[m.gang].name)
+    end
+    local club = clubOf(src)
+    if not club or isOwn(club.key) then return false, 'You don\'t ride with a club.' end
+    if not isWiped(club.key) then
+        local ok, n = pcall(function() return exports.gmc_turf:ClubMembers(club.key) end)
+        if ok and n then pcall(function() exports.gmc_turf:SetClubMembers(club.key, n + 1) end) end
+    end
+    pcall(function() exports.gmc_club:AddRep(x.identifier, 5) end)
+    return true, ('"%s? I heard of them. Yeah, I\'ll come by." Your club has another prospect - and you get the credit.'):format(club.name)
+end)
+
+-- ------------------------------------------------------------------ sneak attacks: they pay whoever's turf you're on
+local hosts = nil
+local lastSneak = {}
+local function hostPlaces()
+    if hosts then return hosts end
+    local list = {}
+    for _, id in ipairs(NPC_CLUBS) do
+        local p = keyPlace(id)
+        if p then list[#list + 1] = { key = id, at = vector3(p.x, p.y, p.z), r = C.Sneak.near } end
+    end
+    for _, g in ipairs(C.Gangs) do list[#list + 1] = { key = 'gang:' .. g.id, at = g.center, r = g.radius } end
+    if #list > #C.Gangs then hosts = list end
+    return list
+end
+
+CreateThread(function()
+    while not G do Wait(1000) end
+    while true do
+        Wait(C.Sneak.checkSec * 1000)
+        for _, sid in ipairs(GetPlayers()) do
+            local src = tonumber(sid)
+            local x = xp(src)
+            local list = x and G.marked[x.identifier]
+            if list and next(list) and os.time() - (lastSneak[src] or 0) > C.Sneak.cooldownMin * 60 then
+                local here = GetEntityCoords(GetPlayerPed(src))
+                local host = nil
+                for _, h in ipairs(hostPlaces()) do
+                    if #(here - h.at) < h.r and not isWiped(h.key) then host = h break end
+                end
+                if host and math.random() < C.Sneak.chance then
+                    local active = {}
+                    for key in pairs(list) do if key ~= host.key and membersOf(key) > 0 then active[#active + 1] = key end end
+                    if #active > 0 then
+                        local key = active[math.random(#active)]
+                        local n = math.min(membersOf(key), 2 + math.ceil(violence(key) * 3))
+                        local how = math.random() < 0.5 and 'paid' or 'asked'
+                        lastSneak[src] = os.time()
+                        TriggerClientEvent('gmc_gangs:sneak', src, key, keyName(key), n, keyName(host.key), how, violence(key))
+                        news(('The %s %s the %s to let their people in.'):format(keyName(key), how == 'paid' and 'paid' or 'got permission from', keyName(host.key)))
+                        print(('[gmc_gangs] sneak: %s sends %d at %s on %s turf (%s)'):format(key, n, GetPlayerName(src), host.key, how))
+                    end
+                end
+            end
+        end
+    end
+end)
 
 -- the client reports each kill in a feud: role = 'member' | 'recruit' | 'leader'
 lib.callback.register('gmc_gangs:feudKill', function(src, key, role)
@@ -283,18 +398,18 @@ local function viewFor(src)
     local marked, feuds = {}, {}
     for key in pairs(G.marked[id] or {}) do
         marked[#marked + 1] = keyName(key)
-        feuds[#feuds + 1] = { key = key, name = keyName(key), left = membersOf(key), at = keyPlace(key), gang = isGangKey(key) and key:sub(6) or nil }
+        feuds[#feuds + 1] = { key = key, name = keyName(key), left = membersOf(key), at = keyPlace(key), gang = isGangKey(key) and key:sub(6) or nil, violence = violence(key) }
     end
     local dead = {}
     for key, d in pairs(G.dead) do
         dead[#dead + 1] = { key = key, name = keyName(key), stage = d.stage, leader = d.leader, leaderAlive = d.leaderAlive,
-            recruits = d.recruits, at = d.at, gang = isGangKey(key) and key:sub(6) or nil }
+            recruits = d.recruits, at = d.at, gang = isGangKey(key) and key:sub(6) or nil, violence = violence(key) }
     end
     local clubWarn = nil
     if G.offers[id] and club and not isOwn(club.key) and stanceOf(loyalty(G.offers[id], club.key)) ~= 'ally' then
         clubWarn = club.name
     end
-    return { club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news, myGang = myGang or false,
+    return { clubOwn = club and isOwn(club.key) or false, club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news, myGang = myGang or false,
         offer = G.offers[id] or false, offerWarn = clubWarn, summons = summons, marked = marked, feuds = feuds, dead = dead, rebuildAt = FD.rebuildAt }
 end
 
@@ -533,14 +648,19 @@ CreateThread(function()
                 end
             end
             for _, sid in ipairs(GetPlayers()) do checkPlayer(tonumber(sid), m) end
+            if t.hour >= C.Jail.hour and t.hour < C.Jail.hour + C.Jail.hours and G.lastRelease ~= t.abs then
+                jailRelease(t)
+                changed = true
+            end
             for key, d in pairs(G.dead) do
                 if d.stage == 'rebuilding' then
                     if d.leaderAlive and m - (d.lastGrow or m) >= FD.recruitEveryHours * 60 then
-                        d.recruits = d.recruits + 1
                         d.lastGrow = m
                         changed = true
+                        if math.random() < FD.streetChance and willJoin(key) then d.recruits = d.recruits + 1 end
                         if d.recruits >= FD.rebuildAt then rebuilt(key)
-                        elseif d.recruits == math.floor(FD.rebuildAt / 2) then
+                        elseif d.recruits >= math.floor(FD.rebuildAt / 2) and not d.warned then
+                            d.warned = true
                             for _, identifier in ipairs(d.enemies or {}) do
                                 local s = srcOf(identifier)
                                 if s then notify(s, keyName(key), ('%s has %d recruits for the new %s. %d more and they come for you.'):format(d.leader, d.recruits, keyName(key), FD.rebuildAt - d.recruits), 'warning') end
@@ -567,6 +687,7 @@ RegisterCommand('gmcgangs', function(src, args)
     local cmd, gid = args[1], args[2] or ''
     if cmd == 'reset' then MySQL.update.await("DELETE FROM gmc_settings WHERE setting_key = 'gangs'") print('[gmc_gangs] reset - restart the resource') return end
     if cmd == 'day' then dailyTick() end
+    if cmd == 'release' then G.lastRelease = nil jailRelease(now()) end
     for _, sid in ipairs(GetPlayers()) do
         local s = tonumber(sid)
         local x, club = xp(s), clubOf(s)
@@ -579,7 +700,8 @@ RegisterCommand('gmcgangs', function(src, args)
             elseif cmd == 'feud' and gid ~= '' then mark(x.identifier, gid, 'Test.')
             elseif cmd == 'size' and gid ~= '' then setMembers(gid, tonumber(args[3]) or 3, false)
             elseif cmd == 'grow' and G.dead[gid] then G.dead[gid].lastGrow = 0
-            elseif cmd == 'unfeud' and gid ~= '' then (G.marked[x.identifier] or {})[gid] = nil end
+            elseif cmd == 'unfeud' and gid ~= '' then (G.marked[x.identifier] or {})[gid] = nil
+            elseif cmd == 'sneak' and gid ~= '' then TriggerClientEvent('gmc_gangs:sneak', s, gid, keyName(gid), tonumber(args[3]) or 3, 'Iron Saints MC', 'paid') end
             TriggerClientEvent('gmc_gangs:refresh', s)
             print(('[gmc_gangs] %s: club=%s gang=%s offer=%s summons=%s rep=%s'):format(GetPlayerName(s), club and club.key or '-',
                 json.encode(G.members[x.identifier]), tostring(G.offers[x.identifier]), json.encode(G.summons[x.identifier]), json.encode(G.rep[x.identifier])))

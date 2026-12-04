@@ -94,7 +94,7 @@ Config.Join = {
 
 -- The city's clubs as a whole (saved): members, and where they stand with the dominant club.
 Config.World = {
-    startMembers = { 26, 46 }, growth = { 0, 2 }, maxMembers = 80,
+    startMembers = { 26, 46 }, growth = { 0, 1 }, maxMembers = 80,   -- respectable citizens don't join; most recruits come out of Bolingbroke
     homeMembers = 60, homeMin = 50, homeRecover = 3,        -- the dominant club keeps 50+ at the compound
     sitDownAt = 50, sitDownChance = 0.35, sitDownEveryDays = 4,
     outcomes = { patch = 0.30, ally = 0.35, enemy = 0.35 }, -- a sit-down: patch over (join), alliance, or enemies

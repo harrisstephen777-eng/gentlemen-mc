@@ -314,3 +314,10 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - Members defend their clubhouse/hood up to 8 at a time and refill from the remaining count; hit crews and sit-down killers count too (client tags peds, reports kills via `gmc_gangs:feudKill`).
 - At 0 the feud ends (`G.dead[key]`): a recruiter starts rebuilding (+1 recruit / 3 game hours). Kill the recruiter and every recruit before 10 -> finished for good. Recruiter dead with recruits left -> one steps up after 24 game hours. At 10 the club/gang returns with 10 members and re-marks everyone who had the feud.
 - Console: `gmcgangs feud <key> | unfeud <key> | size <key> <n> | grow <key>`.
+
+## Recruiting, Bolingbroke, sneak attacks, one launcher (2026-12-04)
+- Recruiting is hard: street odds in gmc_myclub cut (6-15%), NPC club growth {0,1}/day, rebuild recruiters only 25% per 3 game hours. Violence (`Config.Violence`, `Config.GangViolence`) x `RecruitFear` 0.6 scares recruits off everywhere.
+- Bolingbroke releases 5-9 people at 9 AM daily (`Config.Jail`, `GlobalState.gmcRelease`). Clubs/gangs/rebuilders pick up recruits; the player can talk to them (own club via gmc_myclub `AskExcon`, NPC club/gang via `gmc_gangs:excon`). Console `gmcgangs release`.
+- Crews with violence >= `Config.Reckless` (0.6) fight with police/prison guards near; calmer ones hold (HOLDREL). Feud and rebuild crews show up at the gate on release mornings.
+- Sneak attacks (`Config.Sneak`): at another club's clubhouse or a gang hood, a feud crew paid/asked the host and walks up unarmed, springs within 7 m. Console `gmcgangs sneak <key> [n]`.
+- `C:\fivem-server\Play Gentlemen-MC.bat` = one-click: starts server if needed, waits for /info.json, opens Epic + FiveM connect. Desktop: "PLAY Gentlemen-MC"; older shortcuts moved to "Gentlemen-MC old shortcuts".
