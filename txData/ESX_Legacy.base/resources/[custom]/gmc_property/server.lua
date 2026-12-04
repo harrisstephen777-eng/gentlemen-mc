@@ -127,6 +127,8 @@ lib.callback.register('gmc_property:takeOut', function(src, plate, where)
     if where == 'impound' then
         if #(pos(src) - Config.Impound.point) > 20.0 then return false, 'Go to the impound lot.' end
         if row.stored == 1 then return false, 'That one is in your garage.' end
+        local okU, unreg = pcall(function() return exports.gmc_cityhall:IsUnregistered(plate) end)
+        if okU and unreg then return false, 'Can\'t release it - it isn\'t registered. Take your bill of sale to City Hall first.' end
         if not charge(xPlayer, Config.Impound.fee, 'Impound fee') then return false, ('The impound fee is $%d.'):format(Config.Impound.fee) end
     else
         if not nearGarage(src, xPlayer) then return false, 'You\'re not at one of your garages.' end
@@ -140,6 +142,11 @@ end)
 RegisterNetEvent('gmc_property:spawned', function(plate, netId)
     local o = out[trim(plate)]
     if o and o.src == source then o.netId = netId end
+end)
+
+-- City Hall: the police towed it -> it's at the impound lot now.
+exports('MarkTowed', function(plate)
+    out[trim(plate)] = nil
 end)
 
 -- Other resources (story bike registration) report a vehicle that is out.

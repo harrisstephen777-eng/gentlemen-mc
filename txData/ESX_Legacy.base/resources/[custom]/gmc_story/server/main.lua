@@ -65,7 +65,6 @@ end)
 -- Mission 0: Getting a Ride ---------------------------------------------------
 
 local Z = Config.Arc0
-local purchased = {} -- bike netId -> identifier of the buyer (bill of sale)
 
 local function randomPlate(prefix)
     local chars = 'ABCDEFGHJKLMNPRSTUVWXYZ'
@@ -84,51 +83,65 @@ local function randomPlate(prefix)
     return prefix .. tostring(math.random(100000, 999999)):sub(1, 8 - #prefix)
 end
 
-lib.callback.register('gmc_story:buyBike', function(src, index)
-    local bike = Z.dealer.bikes[index]
-    local _, xPlayer = identifierOf(src)
-    if not bike or not xPlayer then return false, 'Huh?' end
-    if not ShopsOpen(gameTime()) then return false, closedMsg() end
-    if not near(src, Z.dealer.coords, 8.0) then return false, 'Come over here if you want to talk.' end
-    if xPlayer.getAccount('bank').money < bike.price then
-        return false, ('That one\'s $%d. Your bank says no.'):format(bike.price)
-    end
-    xPlayer.removeAccountMoney('bank', bike.price, 'Earl\'s Used Bikes: ' .. bike.label)
-    print(('[gmc_story] %s bought a %s for $%d'):format(GetPlayerName(src), bike.label, bike.price))
-    return true, 'TEMP' .. tostring(math.random(1000, 9999))
-end)
+-- Bikes: the three up front plus every bike parked on the lot (priced by model).
+local function bikeByModel(model)
+    for _, b in ipairs(Z.dealer.bikes) do if b.model == model then return b end end
+    local c = Z.dealer.lot and Z.dealer.lot.bikeCatalog and Z.dealer.lot.bikeCatalog[model]
+    if c then return { model = model, label = c.label, price = c.price } end
+end
 
--- Cars from Earl: paid from the bank, registered on the spot and saved to your vehicles.
-lib.callback.register('gmc_story:buyCar', function(src, index)
-    local car = Z.dealer.cars and Z.dealer.cars[index]
+-- Everything from Earl: paid from the bank, saved to your vehicles with a
+-- temporary tag. City Hall (gmc_cityhall) registers it within 24 game hours.
+local function sell(src, item, kind)
     local identifier, xPlayer = identifierOf(src)
-    if not car or not xPlayer then return false, 'Huh?' end
+    if not item or not xPlayer then return false, 'Huh?' end
     if not ShopsOpen(gameTime()) then return false, closedMsg() end
     if not near(src, Z.dealer.coords, 30.0) then return false, 'Come over here if you want to talk.' end
-    if xPlayer.getAccount('bank').money < car.price then
-        return false, ('That one\'s $%d. Your bank says no.'):format(car.price)
+    if xPlayer.getAccount('bank').money < item.price then
+        return false, ('That one\'s $%d. Your bank says no.'):format(item.price)
     end
     local plate = randomPlate('')
-    local props = { model = car.model, plate = plate }
-    xPlayer.removeAccountMoney('bank', car.price, 'Earl\'s Used Bikes: ' .. car.label)
+    xPlayer.removeAccountMoney('bank', item.price, 'Earl\'s Used Bikes: ' .. item.label)
     MySQL.insert.await('INSERT INTO owned_vehicles (owner, plate, vehicle, type, stored) VALUES (?, ?, ?, ?, 0)',
-        { identifier, plate, json.encode(props), 'car' })
-    print(('[gmc_story] %s bought a %s for $%d, plate %s'):format(GetPlayerName(src), car.label, car.price, plate))
+        { identifier, plate, json.encode({ model = item.model, plate = plate }), 'car' })
+    pcall(function() exports.gmc_cityhall:IssueTempTag(src, plate, item.label, kind) end)
+    print(('[gmc_story] %s bought a %s for $%d, temp tag %s'):format(GetPlayerName(src), item.label, item.price, plate))
     return true, plate
+end
+
+lib.callback.register('gmc_story:buyBike', function(src, model)
+    return sell(src, bikeByModel(model), 'bike')
 end)
 
--- garages need to know the new car is out on the street
-RegisterNetEvent('gmc_story:boughtCarSpawned', function(plate, netId)
+lib.callback.register('gmc_story:buyCar', function(src, index)
+    return sell(src, Z.dealer.cars and Z.dealer.cars[index], 'car')
+end)
+
+-- garages need to know the new vehicle is out on the street; keep its lot paint job
+RegisterNetEvent('gmc_story:boughtSpawned', function(plate, netId, color1, color2)
     if type(plate) ~= 'string' or type(netId) ~= 'number' then return end
     local src = source
+    local identifier = identifierOf(src)
     pcall(function() exports.gmc_property:MarkOut(src, plate, netId) end)
+    if identifier and type(color1) == 'number' and type(color2) == 'number' then
+        local row = MySQL.single.await('SELECT vehicle FROM owned_vehicles WHERE owner = ? AND plate = ?', { identifier, plate })
+        if row then
+            local props = json.decode(row.vehicle or '{}') or {}
+            props.color1, props.color2 = color1, color2
+            MySQL.update.await('UPDATE owned_vehicles SET vehicle = ? WHERE plate = ?', { json.encode(props), plate })
+        end
+    end
 end)
 
-RegisterNetEvent('gmc_story:boughtBikeSpawned', function(netId)
-    local identifier = identifierOf(source)
-    if identifier and type(netId) == 'number' then purchased[netId] = identifier end
+-- City Hall registered a bike you bought: Mission 0 done.
+exports('BikeRegistered', function(src)
+    local identifier = identifierOf(src)
+    if not identifier then return end
+    mark(identifier, 'a0_bike_registered')
+    TriggerClientEvent('gmc_story:bikeRegistered', src)
 end)
 
+-- Paint & Spray: a bike with no papers (taken off the street) gets new paint and plates.
 lib.callback.register('gmc_story:registerBike', function(src, where)
     local loc = Z.registration[where]
     local s = stateFor(src)
@@ -142,40 +155,36 @@ lib.callback.register('gmc_story:registerBike', function(src, where)
     local veh = GetVehiclePedIsIn(ped, false)
     if veh == 0 or GetPedInVehicleSeat(veh, -1) ~= ped then return false, 'You need to be riding the bike.' end
     if GetVehicleType(veh) ~= 'bike' then return false, 'That\'s not a motorcycle.' end
-
-    local netId = NetworkGetNetworkIdFromEntity(veh)
-    local bought = purchased[netId] == identifier
-    if where == 'cityhall' and not bought then
-        return false, 'Clerk: "No bill of sale, and this bike is flagged as stolen. I didn\'t see you. Leave."'
+    local current = (GetVehicleNumberPlateText(veh) or ''):gsub('^%s+', ''):gsub('%s+$', '')
+    if MySQL.scalar.await('SELECT 1 FROM owned_vehicles WHERE TRIM(plate) = ?', { current }) then
+        return false, 'This one has papers. Take them to City Hall - I only do bikes with no history.'
     end
     if xPlayer.getAccount('bank').money < loc.fee then
         return false, ('That costs $%d and you can\'t cover it.'):format(loc.fee)
     end
 
-    local plate = randomPlate(where == 'cityhall' and 'LS' or '')
-    local c1, c2 = GetVehicleColours(veh)
-    if where == 'spray' then
-        c1 = loc.colours[math.random(1, #loc.colours)]
-        c2 = c1
-    end
-    local props = { model = GetEntityModel(veh), plate = plate, color1 = c1, color2 = c2 }
+    local netId = NetworkGetNetworkIdFromEntity(veh)
+    local plate = randomPlate('')
+    local c1 = loc.colours[math.random(1, #loc.colours)]
+    local props = { model = GetEntityModel(veh), plate = plate, color1 = c1, color2 = c1 }
 
     xPlayer.removeAccountMoney('bank', loc.fee, ('%s: bike registration'):format(loc.label))
     MySQL.insert.await('INSERT INTO owned_vehicles (owner, plate, vehicle, type, stored) VALUES (?, ?, ?, ?, 0)',
         { identifier, plate, json.encode(props), 'car' })
     mark(identifier, 'a0_bike_registered')
-    purchased[netId] = nil
     -- garages know this bike is out on the street (so it can't be duplicated)
     pcall(function() exports.gmc_property:MarkOut(src, plate, netId) end)
     print(('[gmc_story] %s registered a bike at %s, plate %s'):format(GetPlayerName(src), loc.label, plate))
     return true, props
 end)
 
--- /bike: bring your registered bike to you
+-- /bike: bring your registered bike to you (a sprayed one, or one registered at City Hall)
 lib.callback.register('gmc_story:getMyBike', function(src)
     local identifier = identifierOf(src)
     if not identifier then return false end
-    local row = MySQL.single.await('SELECT vehicle FROM owned_vehicles WHERE owner = ? AND vehicle LIKE ? LIMIT 1',
+    local row = MySQL.single.await([[SELECT ov.vehicle FROM owned_vehicles ov
+        LEFT JOIN gmc_vehicle_papers p ON p.plate = ov.plate
+        WHERE ov.owner = ? AND ((p.kind = 'bike' AND p.registered = 1) OR (p.plate IS NULL AND ov.vehicle LIKE ?)) LIMIT 1]],
         { identifier, '%"color1"%' })
     return row and json.decode(row.vehicle) or false
 end)

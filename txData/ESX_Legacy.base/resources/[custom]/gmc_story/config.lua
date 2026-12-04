@@ -26,8 +26,9 @@ end
 Config.Arc0 = {
     intro = 'You can\'t ride with a club without a bike under you - and the clubs only come out at night.\n\n'
         .. '**Get a bike before night falls (20:00).** Buy one at Earl\'s Used Bikes (the used car lot in Strawberry, by the Albany sign) - or **take one** off the street.\n\n'
-        .. 'Then get it **registered**: City Hall does it legal if you have a bill of sale. '
-        .. 'The paint & spray in La Mesa gives any bike new paint and plates, no questions asked.\n\n'
+        .. 'A bike from Earl comes with a **temporary tag**: register it at **City Hall within 24 hours** (one game day) or the police can pull you over and tow it. '
+        .. 'You need a **driver\'s license** to register - City Hall does those too (and gun licenses).\n\n'
+        .. 'Took one off the street? The paint & spray in La Mesa gives it new paint and plates, no questions asked.\n\n'
         .. 'Earl, City Hall and the paint & spray are only open **06:00 - 20:00**. Type **/time** to check the clock.',
 
     dealer = {
@@ -53,12 +54,29 @@ Config.Arc0 = {
             extraBikes = { -- parked in the aisle by the three Earl sells
                 { model = `sanchez`, x = -55.6, y = -1691.0 }, { model = `pcj`, x = -57.4, y = -1691.0 },
             },
+            -- every bike parked on the lot is for sale too (price by model)
+            bikeCatalog = {
+                [`sanchez`]    = { label = 'Maibatsu Sanchez',  price = 3500,  note = 'Dirt bike. Light and quick.' },
+                [`pcj`]        = { label = 'Shitzu PCJ 600',    price = 4500,  note = 'Sport bike, a few miles on it.' },
+                [`faggio`]     = { label = 'Pegassi Faggio',    price = 1200,  note = 'A scooter. The clubs will laugh.' },
+                [`bati`]       = { label = 'Pegassi Bati 801',  price = 9500,  note = 'Fast. Too fast for most.' },
+                [`nemesis`]    = { label = 'Principe Nemesis',  price = 7000,  note = 'Street bike. Handles nice.' },
+                [`ruffian`]    = { label = 'Pegassi Ruffian',   price = 8000,  note = 'Naked sport bike.' },
+                [`vader`]      = { label = 'Shitzu Vader',      price = 6000,  note = 'Comfortable road bike.' },
+                [`daemon2`]    = { label = 'Western Daemon Custom', price = 15000, note = 'Custom Daemon. Turns heads.' },
+                [`nightblade`] = { label = 'Western Nightblade', price = 16500, note = 'Blacked-out cruiser. Club bike.' },
+                [`zombieb`]    = { label = 'Western Zombie Chopper', price = 13000, note = 'Long front end, loud pipes.' },
+                [`wolfsbane`]  = { label = 'Western Wolfsbane', price = 9000,  note = 'Old-school bobber.' },
+                [`sovereign`]  = { label = 'Western Sovereign', price = 12500, note = 'Big touring cruiser.' },
+                [`enduro`]     = { label = 'Dinka Enduro',      price = 4000,  note = 'Goes anywhere, paved or not.' },
+                [`akuma`]      = { label = 'Dinka Akuma',       price = 8500,  note = 'Light sport bike.' },
+            },
             colors = { 0, 1, 4, 12, 27, 29, 38, 64, 70, 88, 111, 112, 131, 134, 145 },
             -- what Earl does at each vehicle (one picked at random each stop)
             checks = { 'WORLD_HUMAN_CLIPBOARD', 'CODE_HUMAN_MEDIC_KNEEL', 'WORLD_HUMAN_MAID_CLEAN', 'WORLD_HUMAN_CLIPBOARD', 'WORLD_HUMAN_STAND_IMPATIENT' },
         },
-        -- Cars Earl sells (parked in the front row). Earl does the paperwork: they come
-        -- registered, saved to your vehicles (garages work). Bikes still need registering.
+        -- Cars Earl sells (parked in the front row). Like the bikes they come with a
+        -- temporary tag: register at City Hall within 24 game hours.
         cars = {
             { model = `emperor`,  label = 'Albany Emperor',    price = 5500,  note = 'Big old sedan. Floats like a boat.' },
             { model = `tornado`,  label = 'Declasse Tornado',  price = 6500,  note = 'Classic. Rust is just character.' },
@@ -74,11 +92,7 @@ Config.Arc0 = {
     },
 
     registration = {
-        cityhall = {
-            label = 'City Hall', fee = 150,
-            coords = vector3(-544.9, -204.4, 38.2), radius = 30.0, -- Rockford Hills
-            blip = { sprite = 419, colour = 0 },
-        },
+        -- City Hall (licenses + registering what you bought) lives in gmc_cityhall.
         spray = {
             label = 'Paint & Spray', fee = 500,
             coords = vector3(731.8, -1088.8, 22.2), radius = 12.0, -- La Mesa

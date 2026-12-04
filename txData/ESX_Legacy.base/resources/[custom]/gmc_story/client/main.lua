@@ -200,7 +200,8 @@ end
 -- Mission 0: Earl, buying, registering, /bike ------------------------------
 
 local earlPed, earlShow = nil, {}
-local saleBikes = {} -- [index in Z.dealer.bikes] = the bike on the lot
+local saleBikes = {} -- every bike on the lot: { veh, model, label, price, note, key }
+local soldFromLot = {} -- lot spots you bought from (stay empty until the script restarts)
 local saleCars = {}  -- [index in Z.dealer.cars] = the car on the lot
 local myBike = nil -- the registered bike entity, once spawned with /bike
 
@@ -215,8 +216,15 @@ end
 local function spawnShowBikes()
     local d = Z.dealer
     local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
+    local catalog = (d.lot and d.lot.bikeCatalog) or {}
+    local function forSaleBike(v, model, key)
+        local c = catalog[model]
+        if not v or not c then return end
+        saleBikes[#saleBikes + 1] = { veh = v, model = model, label = c.label, price = c.price, note = c.note, key = key }
+        SetVehicleNumberPlateText(v, ('$%d'):format(c.price))
+    end
     for i, b in ipairs(d.bikes) do
-        if loadModel(b.model, 15000) then
+        if not soldFromLot['front' .. i] and loadModel(b.model, 15000) then
             -- side by side (wheels pointing the same way), 1.8 m apart, west of Earl
             local x, y = besideEarl(2.0 + i * 1.8, 1.0)
             local v = CreateVehicle(b.model, x, y, z + 0.5, d.coords.w, false, false)
@@ -226,7 +234,8 @@ local function spawnShowBikes()
             SetEntityInvincible(v, true)
             SetModelAsNoLongerNeeded(b.model)
             earlShow[#earlShow + 1] = v
-            saleBikes[i] = v
+            saleBikes[#saleBikes + 1] = { veh = v, model = b.model, label = b.label, price = b.price, note = b.note, key = 'front' .. i }
+            SetVehicleNumberPlateText(v, ('$%d'):format(b.price))
         end
     end
     -- the rest of the lot: rows of used cars + a few more bikes (all locked, decoration)
@@ -258,9 +267,18 @@ local function spawnShowBikes()
                     SetVehicleNumberPlateText(v, ('$%d'):format(forSale.price))
                 end
             end
-            for _, sp in ipairs(row.spots or {}) do park(models[math.random(#models)], sp[1], sp[2], row.heading) end
+            for n, sp in ipairs(row.spots or {}) do
+                local key = ('row%.0f_%d'):format(sp[2], n)
+                if not soldFromLot[key] then
+                    local m = models[math.random(#models)]
+                    local v = park(m, sp[1], sp[2], row.heading)
+                    if row.bikes then forSaleBike(v, m, key) end
+                end
+            end
         end
-        for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w) end -- side by side like the others
+        for n, b in ipairs(L.extraBikes) do -- side by side like the others
+            if not soldFromLot['extra' .. n] then forSaleBike(park(b.model, b.x, b.y, d.coords.w), b.model, 'extra' .. n) end
+        end
     end
     print(('[gmc_story] Earl\'s lot: %d vehicles on display'):format(#earlShow))
     -- sanity check: a fence between the middle of the lot and a vehicle = it's outside
@@ -376,52 +394,58 @@ CreateThread(function()
     end
 end)
 
-local function buyBike(index)
-    local b = Z.dealer.bikes[index]
+-- Buy from Earl (bike = an entry in saleBikes, car = index in Z.dealer.cars).
+-- You drive off on a temporary tag: City Hall within 24 game hours.
+local function deliver(model, spot, plate, c1, c2)
+    if not loadModel(model) then return nil end
+    local z = groundZ(spot.x, spot.y, spot.z)
+    local v = CreateVehicle(model, spot.x, spot.y, z + 0.5, spot.w, true, false)
+    SetVehicleOnGroundProperly(v)
+    SetVehicleNumberPlateText(v, plate)
+    if c1 then SetVehicleColours(v, c1, c2) end
+    SetEntityAsMissionEntity(v, true, true)
+    SetVehicleHasBeenOwnedByPlayer(v, true)
+    SetModelAsNoLongerNeeded(model)
+    TriggerServerEvent('gmc_story:boughtSpawned', plate, NetworkGetNetworkIdFromEntity(v), c1, c2)
+    return v
+end
+
+local TAG_NOTE = 'Comes with a temporary tag - get it registered at City Hall within 24 hours, or the cops can tow it. You\'ll need a driver\'s license for that.'
+
+local function buyBike(entry)
     local ok = lib.alertDialog({
-        header = ('Buy the %s?'):format(b.label),
-        content = ('**$%d** from your bank.\n\nEarl: "%s Comes with a bill of sale - take it to City Hall and get it registered proper."'):format(b.price, b.note),
+        header = ('Buy the %s?'):format(entry.label),
+        content = ('**$%d** from your bank.\n\nEarl: "%s %s"'):format(entry.price, entry.note or '', TAG_NOTE),
         centered = true, cancel = true,
         labels = { confirm = 'Buy it', cancel = 'Never mind' },
     })
     if ok ~= 'confirm' then return end
-    local paid, plate = lib.callback.await('gmc_story:buyBike', false, index)
+    local paid, plate = lib.callback.await('gmc_story:buyBike', false, entry.model)
     if not paid then say('Earl', plate or 'No deal.', 'error') return end
-    if not loadModel(b.model) then say('Earl', 'Bike won\'t start. Try again.', 'error') return end
-    local p = Z.dealer.soldBikeSpot
-    local z = groundZ(p.x, p.y, p.z)
-    local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, p.w, true, false)
-    SetVehicleOnGroundProperly(v)
-    SetVehicleNumberPlateText(v, plate)
-    SetEntityAsMissionEntity(v, true, true)
-    SetVehicleHasBeenOwnedByPlayer(v, true)
-    SetModelAsNoLongerNeeded(b.model)
-    TriggerServerEvent('gmc_story:boughtBikeSpawned', NetworkGetNetworkIdFromEntity(v))
-    say('Earl', 'She\'s parked right there. Temporary plates - get to City Hall and register her.', 'success')
+    local c1, c2
+    if entry.veh and DoesEntityExist(entry.veh) then
+        c1, c2 = GetVehicleColours(entry.veh)
+        DeleteEntity(entry.veh) -- off the lot, onto the street
+    end
+    for i, e in ipairs(saleBikes) do if e == entry then table.remove(saleBikes, i) break end end
+    soldFromLot[entry.key] = true
+    if not deliver(entry.model, Z.dealer.soldBikeSpot, plate, c1, c2) then say('Earl', 'Bike won\'t start. Come back later.', 'error') return end
+    say('Earl', ('She\'s parked right there. Plate %s on a temporary tag - City Hall within 24 hours.'):format(plate), 'success')
 end
 
 local function buyCar(index)
     local c = Z.dealer.cars[index]
     local ok = lib.alertDialog({
         header = ('Buy the %s?'):format(c.label),
-        content = ('**$%d** from your bank.\n\nEarl: "%s I\'ll do the paperwork - she\'s registered to you and it\'s all legal."'):format(c.price, c.note),
+        content = ('**$%d** from your bank.\n\nEarl: "%s %s"'):format(c.price, c.note, TAG_NOTE),
         centered = true, cancel = true,
         labels = { confirm = 'Buy it', cancel = 'Never mind' },
     })
     if ok ~= 'confirm' then return end
     local paid, plate = lib.callback.await('gmc_story:buyCar', false, index)
     if not paid then say('Earl', plate or 'No deal.', 'error') return end
-    if not loadModel(c.model) then say('Earl', 'Car won\'t start. Come back later.', 'error') return end
-    local p = Z.dealer.soldCarSpot
-    local z = groundZ(p.x, p.y, p.z)
-    local v = CreateVehicle(c.model, p.x, p.y, z + 0.5, p.w, true, false)
-    SetVehicleOnGroundProperly(v)
-    SetVehicleNumberPlateText(v, plate)
-    SetEntityAsMissionEntity(v, true, true)
-    SetVehicleHasBeenOwnedByPlayer(v, true)
-    SetModelAsNoLongerNeeded(c.model)
-    TriggerServerEvent('gmc_story:boughtCarSpawned', plate, NetworkGetNetworkIdFromEntity(v))
-    say('Earl', ('Keys are in it - parked right there. Plate %s, registered to you. Park it at any garage.'):format(plate), 'success')
+    if not deliver(c.model, Z.dealer.soldCarSpot, plate) then say('Earl', 'Car won\'t start. Come back later.', 'error') return end
+    say('Earl', ('Keys are in it - parked right there. Plate %s on a temporary tag - City Hall within 24 hours.'):format(plate), 'success')
 end
 
 -- While a bike is highlighted in Earl's menu: outline it, bounce an arrow over it
@@ -459,7 +483,7 @@ local function highlightVehicle(v, b)
     DrawMarker(2, p.x, p.y, p.z + 1.45 + bob, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0, 0.35, 0.35, 0.35, 255, 200, 40, 220, false, true, 2, false, nil, nil, false)
     text3d(p.x, p.y, p.z + 1.95, ('%s  $%d'):format(b.label, b.price))
 end
-local function highlightBike(i) highlightVehicle(saleBikes[i], Z.dealer.bikes[i]) end
+local function highlightBike(i) local e = saleBikes[i] if e then highlightVehicle(e.veh, e) end end
 local function highlightCar(i) highlightVehicle(saleCars[i], Z.dealer.cars[i]) end
 
 -- outline off as soon as the menu closes
@@ -471,24 +495,28 @@ CreateThread(function()
 end)
 
 -- Earl asks first: a motorcycle or a car? Then that list comes up. Moving through
--- the list marks the matching vehicle on the lot.
+-- the list marks the matching vehicle on the lot. Every bike on the lot is for sale.
 local function talkToEarl()
-    local hasBike = state and state.bikeRegistered
     local bikes = {}
-    for i, b in ipairs(Z.dealer.bikes) do
+    -- cheapest first, so you can see what you can afford
+    local list = {}
+    for _, e in ipairs(saleBikes) do if e.veh and DoesEntityExist(e.veh) then list[#list + 1] = e end end
+    table.sort(list, function(a, b) return a.price < b.price end)
+    for i, e in ipairs(list) do
         bikes[#bikes + 1] = {
-            title = ('%s - $%d'):format(b.label, b.price),
-            description = b.note .. ' Comes with a bill of sale: register it at City Hall.',
+            title = ('%s - $%d'):format(e.label, e.price),
+            description = (e.note or '') .. ' Temporary tag: register it at City Hall within 24 hours.',
             icon = 'motorcycle',
-            onSelect = function() buyBike(i) end,
-            onHover = function() highlightBike(i) end,
+            onSelect = function() buyBike(e) end,
+            onHover = function() highlightVehicle(e.veh, e) end,
         }
     end
+    if #bikes == 0 then bikes[1] = { title = 'Sold out - come back later', disabled = true } end
     local cars = {}
     for i, c in ipairs(Z.dealer.cars or {}) do
         cars[#cars + 1] = {
             title = ('%s - $%d'):format(c.label, c.price),
-            description = c.note .. ' Registered to you on the spot.',
+            description = c.note .. ' Temporary tag: register it at City Hall within 24 hours.',
             icon = 'car',
             onSelect = function() buyCar(i) end,
             onHover = function() highlightCar(i) end,
@@ -497,10 +525,9 @@ local function talkToEarl()
     lib.registerContext({ id = 'gmc_earl_bikes', title = 'Earl - Motorcycles', menu = 'gmc_earl', options = bikes })
     lib.registerContext({ id = 'gmc_earl_cars', title = 'Earl - Cars', menu = 'gmc_earl', options = cars })
     lib.registerContext({ id = 'gmc_earl', title = Z.dealer.title, options = {
-        { title = 'A motorcycle', icon = 'motorcycle', arrow = true,
-          description = hasBike and 'You already have a registered bike. Lost it? Type /bike.' or 'Three bikes, all run. Every club wants to see you on one.',
-          disabled = hasBike, menu = 'gmc_earl_bikes' },
-        { title = 'A car', icon = 'car', arrow = true, description = 'Four cars on the front row. Registered to you on the spot.', menu = 'gmc_earl_cars' },
+        { title = ('A motorcycle  (%d on the lot)'):format(#list), icon = 'motorcycle', arrow = true,
+          description = 'Any bike on the lot. Every club wants to see you on one.', menu = 'gmc_earl_bikes' },
+        { title = 'A car', icon = 'car', arrow = true, description = 'Four cars on the front row.', menu = 'gmc_earl_cars' },
     } })
     PlayAmbientSpeech1(earlPed, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
     lib.showContext('gmc_earl')
@@ -587,6 +614,22 @@ CreateThread(function()
         end
         Wait(sleep)
     end
+end)
+
+-- City Hall registered a bike you bought from Earl
+RegisterNetEvent('gmc_story:bikeRegistered', function()
+    local wasDone = state and state.bikeRegistered
+    refreshState()
+    if wasDone then return end
+    PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
+    lib.alertDialog({
+        header = 'Mission passed: Getting a Ride',
+        content = 'The clerk stamps your papers. She\'s legally yours.\n\nIf you ever lose your bike, type **/bike** to bring it to you.',
+        centered = true,
+    })
+    if state and state.hasVest and not state.ownClub then showClubsIntro()
+    elseif state and not state.ownClub then showArc1Intro() end
+    updateObjective()
 end)
 
 RegisterNetEvent('esx:playerLoaded', function()
