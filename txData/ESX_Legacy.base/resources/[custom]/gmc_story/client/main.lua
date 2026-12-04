@@ -186,6 +186,7 @@ end
 -- Mission 0: Earl, buying, registering, /bike ------------------------------
 
 local earlPed, earlShow = nil, {}
+local saleBikes = {} -- [index in Z.dealer.bikes] = the bike on the lot
 local myBike = nil -- the registered bike entity, once spawned with /bike
 
 -- a point beside Earl's spot: ox = to his right, oy = in front of him
@@ -209,6 +210,7 @@ local function spawnShowBikes()
             SetEntityInvincible(v, true)
             SetModelAsNoLongerNeeded(b.model)
             earlShow[#earlShow + 1] = v
+            saleBikes[i] = v
         end
     end
     -- the rest of the lot: rows of used cars + a few more bikes (all locked, decoration)
@@ -322,7 +324,7 @@ end
 
 local function removeShowBikes()
     for _, v in ipairs(earlShow) do if DoesEntityExist(v) then DeleteEntity(v) end end
-    earlShow = {}
+    earlShow, saleBikes = {}, {}
 end
 
 CreateThread(function()
@@ -374,6 +376,51 @@ local function buyBike(index)
     say('Earl', 'She\'s parked right there. Temporary plates - get to City Hall and register her.', 'success')
 end
 
+-- While a bike is highlighted in Earl's menu: outline it, bounce an arrow over it
+-- and show its name and price above it, so you can see which one you're picking.
+local outlined = nil
+local function setOutline(v)
+    if outlined == v then return end
+    if outlined and DoesEntityExist(outlined) then SetEntityDrawOutline(outlined, false) end
+    outlined = v
+    if v then
+        SetEntityDrawOutlineColor(255, 200, 40, 255)
+        SetEntityDrawOutlineShader(1)
+        SetEntityDrawOutline(v, true)
+    end
+end
+
+local function text3d(x, y, z, text)
+    SetDrawOrigin(x, y, z, 0)
+    SetTextFont(4)
+    SetTextScale(0.42, 0.42)
+    SetTextColour(255, 210, 60, 255)
+    SetTextOutline()
+    SetTextCentre(true)
+    BeginTextCommandDisplayText('STRING')
+    AddTextComponentSubstringPlayerName(text)
+    EndTextCommandDisplayText(0.0, 0.0)
+    ClearDrawOrigin()
+end
+
+local function highlightBike(i)
+    local v, b = saleBikes[i], Z.dealer.bikes[i]
+    if not (v and DoesEntityExist(v)) then return end
+    setOutline(v)
+    local p = GetEntityCoords(v)
+    local bob = math.sin(GetGameTimer() / 250.0) * 0.12
+    DrawMarker(2, p.x, p.y, p.z + 1.45 + bob, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0, 0.35, 0.35, 0.35, 255, 200, 40, 220, false, true, 2, false, nil, nil, false)
+    text3d(p.x, p.y, p.z + 1.95, ('%s  $%d'):format(b.label, b.price))
+end
+
+-- outline off as soon as the menu closes
+CreateThread(function()
+    while true do
+        Wait(200)
+        if outlined and not GMC.isMenuOpen() then setOutline(nil) end
+    end
+end)
+
 local function talkToEarl()
     if state and state.bikeRegistered then
         say('Earl', 'You\'ve already got a ride. Lost it? Type /bike.')
@@ -386,6 +433,7 @@ local function talkToEarl()
             description = b.note,
             icon = 'motorcycle',
             onSelect = function() buyBike(i) end,
+            onHover = function() highlightBike(i) end,
         }
     end
     lib.registerContext({ id = 'gmc_earl', title = Z.dealer.title, options = options })

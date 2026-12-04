@@ -219,6 +219,11 @@ CreateThread(function()
         if menu then
             for _, c in ipairs(BLOCK) do DisableControlAction(0, c, true) end
             drawMenu()
+            -- let the opener show what's highlighted (e.g. mark the bike in the world)
+            if menu.onHover then
+                local ok, err = pcall(menu.onHover, menu.index)
+                if not ok then print('[gmc_basics] menu hover error: ' .. tostring(err)) menu.onHover = nil end
+            end
             local n = #menu.items
             if IsDisabledControlJustPressed(0, 172) then -- up
                 menu.index = menu.index > 1 and menu.index - 1 or n
@@ -246,10 +251,10 @@ CreateThread(function()
     end
 end)
 
--- items: { {label=, description=, disabled=} }; onSelect(index); onBack()
-function GMC.openMenu(title, items, onSelect, onBack)
+-- items: { {label=, description=, disabled=} }; onSelect(index); onBack(); onHover(index) every frame
+function GMC.openMenu(title, items, onSelect, onBack, onHover)
     if #items == 0 then items = { { label = '(nothing here)' } } end
-    menu = { title = title or '', items = items, index = 1, top = 1, onSelect = onSelect or function() end, onBack = onBack }
+    menu = { title = title or '', items = items, index = 1, top = 1, onSelect = onSelect or function() end, onBack = onBack, onHover = onHover }
     -- don't let the button that opened it also count as a press in the menu
     for _ = 1, 2 do Wait(0) end
 end
@@ -287,6 +292,10 @@ lib.showContext = function(id)
             openId = nil
             if d.menu and contexts[d.menu] then lib.showContext(d.menu)
             elseif d.onExit then d.onExit() end
+        end, function(idx)
+            -- GMC extra: an option's onHover(args) runs every frame while it's highlighted
+            local o = map[idx]
+            if o and o.onHover then o.onHover(o.args) end
         end)
     end)
 end
