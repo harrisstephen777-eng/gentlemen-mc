@@ -187,6 +187,7 @@ end
 
 local earlPed, earlShow = nil, {}
 local saleBikes = {} -- [index in Z.dealer.bikes] = the bike on the lot
+local saleCars = {}  -- [index in Z.dealer.cars] = the car on the lot
 local myBike = nil -- the registered bike entity, once spawned with /bike
 
 -- a point beside Earl's spot: ox = to his right, oy = in front of him
@@ -231,10 +232,18 @@ local function spawnShowBikes()
             SetEntityInvincible(v, true)
             SetModelAsNoLongerNeeded(model)
             earlShow[#earlShow + 1] = v
+            return v
         end
         for _, row in ipairs(L.rows) do
             local models = row.bikes and L.bikeModels or L.carModels
-            for _, x in ipairs(row.xs or {}) do park(models[math.random(#models)], x, row.y, row.heading) end
+            for n, x in ipairs(row.xs or {}) do
+                local forSale = row.forSale and d.cars and d.cars[n]
+                local v = park(forSale and forSale.model or models[math.random(#models)], x, row.y, row.heading)
+                if forSale and v then
+                    saleCars[n] = v
+                    SetVehicleNumberPlateText(v, ('$%d'):format(forSale.price))
+                end
+            end
             for _, sp in ipairs(row.spots or {}) do park(models[math.random(#models)], sp[1], sp[2], row.heading) end
         end
         for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w) end -- side by side like the others
@@ -325,7 +334,7 @@ end
 
 local function removeShowBikes()
     for _, v in ipairs(earlShow) do if DoesEntityExist(v) then DeleteEntity(v) end end
-    earlShow, saleBikes = {}, {}
+    earlShow, saleBikes, saleCars = {}, {}, {}
 end
 
 CreateThread(function()
@@ -377,6 +386,30 @@ local function buyBike(index)
     say('Earl', 'She\'s parked right there. Temporary plates - get to City Hall and register her.', 'success')
 end
 
+local function buyCar(index)
+    local c = Z.dealer.cars[index]
+    local ok = lib.alertDialog({
+        header = ('Buy the %s?'):format(c.label),
+        content = ('**$%d** from your bank.\n\nEarl: "%s I\'ll do the paperwork - she\'s registered to you and it\'s all legal."'):format(c.price, c.note),
+        centered = true, cancel = true,
+        labels = { confirm = 'Buy it', cancel = 'Never mind' },
+    })
+    if ok ~= 'confirm' then return end
+    local paid, plate = lib.callback.await('gmc_story:buyCar', false, index)
+    if not paid then say('Earl', plate or 'No deal.', 'error') return end
+    if not loadModel(c.model) then say('Earl', 'Car won\'t start. Come back later.', 'error') return end
+    local p = Z.dealer.soldCarSpot
+    local z = groundZ(p.x, p.y, p.z)
+    local v = CreateVehicle(c.model, p.x, p.y, z + 0.5, p.w, true, false)
+    SetVehicleOnGroundProperly(v)
+    SetVehicleNumberPlateText(v, plate)
+    SetEntityAsMissionEntity(v, true, true)
+    SetVehicleHasBeenOwnedByPlayer(v, true)
+    SetModelAsNoLongerNeeded(c.model)
+    TriggerServerEvent('gmc_story:boughtCarSpawned', plate, NetworkGetNetworkIdFromEntity(v))
+    say('Earl', ('Keys are in it - parked right there. Plate %s, registered to you. Park it at any garage.'):format(plate), 'success')
+end
+
 -- While a bike is highlighted in Earl's menu: outline it, bounce an arrow over it
 -- and show its name and price above it, so you can see which one you're picking.
 local outlined = nil
@@ -404,8 +437,7 @@ local function text3d(x, y, z, text)
     ClearDrawOrigin()
 end
 
-local function highlightBike(i)
-    local v, b = saleBikes[i], Z.dealer.bikes[i]
+local function highlightVehicle(v, b)
     if not (v and DoesEntityExist(v)) then return end
     setOutline(v)
     local p = GetEntityCoords(v)
@@ -413,6 +445,8 @@ local function highlightBike(i)
     DrawMarker(2, p.x, p.y, p.z + 1.45 + bob, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0, 0.35, 0.35, 0.35, 255, 200, 40, 220, false, true, 2, false, nil, nil, false)
     text3d(p.x, p.y, p.z + 1.95, ('%s  $%d'):format(b.label, b.price))
 end
+local function highlightBike(i) highlightVehicle(saleBikes[i], Z.dealer.bikes[i]) end
+local function highlightCar(i) highlightVehicle(saleCars[i], Z.dealer.cars[i]) end
 
 -- outline off as soon as the menu closes
 CreateThread(function()
@@ -422,22 +456,39 @@ CreateThread(function()
     end
 end)
 
+-- Earl asks first: a motorcycle or a car? Then that list comes up. Moving through
+-- the list marks the matching vehicle on the lot.
 local function talkToEarl()
-    if state and state.bikeRegistered then
-        say('Earl', 'You\'ve already got a ride. Lost it? Type /bike.')
-        return
-    end
-    local options = {}
+    local hasBike = state and state.bikeRegistered
+    local bikes = {}
     for i, b in ipairs(Z.dealer.bikes) do
-        options[#options + 1] = {
+        bikes[#bikes + 1] = {
             title = ('%s - $%d'):format(b.label, b.price),
-            description = b.note,
+            description = b.note .. ' Comes with a bill of sale: register it at City Hall.',
             icon = 'motorcycle',
             onSelect = function() buyBike(i) end,
             onHover = function() highlightBike(i) end,
         }
     end
-    lib.registerContext({ id = 'gmc_earl', title = Z.dealer.title, options = options })
+    local cars = {}
+    for i, c in ipairs(Z.dealer.cars or {}) do
+        cars[#cars + 1] = {
+            title = ('%s - $%d'):format(c.label, c.price),
+            description = c.note .. ' Registered to you on the spot.',
+            icon = 'car',
+            onSelect = function() buyCar(i) end,
+            onHover = function() highlightCar(i) end,
+        }
+    end
+    lib.registerContext({ id = 'gmc_earl_bikes', title = 'Earl - Motorcycles', menu = 'gmc_earl', options = bikes })
+    lib.registerContext({ id = 'gmc_earl_cars', title = 'Earl - Cars', menu = 'gmc_earl', options = cars })
+    lib.registerContext({ id = 'gmc_earl', title = Z.dealer.title, options = {
+        { title = 'A motorcycle', icon = 'motorcycle', arrow = true,
+          description = hasBike and 'You already have a registered bike. Lost it? Type /bike.' or 'Three bikes, all run. Every club wants to see you on one.',
+          disabled = hasBike, menu = 'gmc_earl_bikes' },
+        { title = 'A car', icon = 'car', arrow = true, description = 'Four cars on the front row. Registered to you on the spot.', menu = 'gmc_earl_cars' },
+    } })
+    PlayAmbientSpeech1(earlPed, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
     lib.showContext('gmc_earl')
 end
 
@@ -483,15 +534,17 @@ CreateThread(function()
     while true do
         local sleep = 500
         local prompt, action = nil, nil
-        if state and not state.bikeRegistered and not mission then
+        -- Earl sells cars to anyone, any time he's open (bikes until you have one)
+        if state and not mission and GetVehiclePedIsIn(PlayerPedId(), false) == 0
+            and earlPed and DoesEntityExist(earlPed) and #(GetEntityCoords(PlayerPedId()) - GetEntityCoords(earlPed)) < 2.5
+            and not GMC.isMenuOpen() then
+            prompt, action = '[E] Talk to Earl (bikes & cars)', talkToEarl
+        end
+        if not prompt and state and not state.bikeRegistered and not mission then
             local ped = PlayerPedId()
             local pos = GetEntityCoords(ped)
             local veh = GetVehiclePedIsIn(ped, false)
-            if veh == 0 then
-                if earlPed and DoesEntityExist(earlPed) and #(pos - GetEntityCoords(earlPed)) < 2.5 then
-                    prompt, action = '[E] Buy a bike from Earl', talkToEarl
-                end
-            elseif GetVehicleClass(veh) == 8 and GetPedInVehicleSeat(veh, -1) == ped then
+            if veh ~= 0 and GetVehicleClass(veh) == 8 and GetPedInVehicleSeat(veh, -1) == ped then
                 for where, r in pairs(Z.registration) do
                     if #(pos - r.coords) <= r.radius then
                         if not ShopsOpen(now()) then

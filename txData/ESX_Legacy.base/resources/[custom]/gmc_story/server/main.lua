@@ -98,6 +98,32 @@ lib.callback.register('gmc_story:buyBike', function(src, index)
     return true, 'TEMP' .. tostring(math.random(1000, 9999))
 end)
 
+-- Cars from Earl: paid from the bank, registered on the spot and saved to your vehicles.
+lib.callback.register('gmc_story:buyCar', function(src, index)
+    local car = Z.dealer.cars and Z.dealer.cars[index]
+    local identifier, xPlayer = identifierOf(src)
+    if not car or not xPlayer then return false, 'Huh?' end
+    if not ShopsOpen(gameTime()) then return false, closedMsg() end
+    if not near(src, Z.dealer.coords, 30.0) then return false, 'Come over here if you want to talk.' end
+    if xPlayer.getAccount('bank').money < car.price then
+        return false, ('That one\'s $%d. Your bank says no.'):format(car.price)
+    end
+    local plate = randomPlate('')
+    local props = { model = car.model, plate = plate }
+    xPlayer.removeAccountMoney('bank', car.price, 'Earl\'s Used Bikes: ' .. car.label)
+    MySQL.insert.await('INSERT INTO owned_vehicles (owner, plate, vehicle, type, stored) VALUES (?, ?, ?, ?, 0)',
+        { identifier, plate, json.encode(props), 'car' })
+    print(('[gmc_story] %s bought a %s for $%d, plate %s'):format(GetPlayerName(src), car.label, car.price, plate))
+    return true, plate
+end)
+
+-- garages need to know the new car is out on the street
+RegisterNetEvent('gmc_story:boughtCarSpawned', function(plate, netId)
+    if type(plate) ~= 'string' or type(netId) ~= 'number' then return end
+    local src = source
+    pcall(function() exports.gmc_property:MarkOut(src, plate, netId) end)
+end)
+
 RegisterNetEvent('gmc_story:boughtBikeSpawned', function(netId)
     local identifier = identifierOf(source)
     if identifier and type(netId) == 'number' then purchased[netId] = identifier end

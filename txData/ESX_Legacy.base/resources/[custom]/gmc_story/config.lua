@@ -40,7 +40,8 @@ Config.Arc0 = {
         -- the back (south) fence slants from (-40, -1692) to (-55, -1697), west fence about x -59.
         lot = {
             rows = {
-                { y = -1677.5, heading = 0.0,   xs = { -52.5, -49.0, -45.5, -42.0 } },   -- front row, facing the street (west corner curves in: no car at -56)
+                -- front row = the cars Earl sells (Z.dealer.cars, in order), facing the street (west corner curves in: no car at -56)
+                { y = -1677.5, heading = 0.0,   xs = { -52.5, -49.0, -45.5, -42.0 }, forSale = true },
                 { y = -1684.0, heading = 180.0, xs = { -56.0, -52.5, -49.0, -45.5, -42.0, -38.5 } },   -- second row, facing the aisle
                 -- bikes along the slanted back fence (each spot 1.8 m inside it)
                 { bikes = true, heading = 0.0, spots = {
@@ -56,6 +57,15 @@ Config.Arc0 = {
             -- what Earl does at each vehicle (one picked at random each stop)
             checks = { 'WORLD_HUMAN_CLIPBOARD', 'CODE_HUMAN_MEDIC_KNEEL', 'WORLD_HUMAN_MAID_CLEAN', 'WORLD_HUMAN_CLIPBOARD', 'WORLD_HUMAN_STAND_IMPATIENT' },
         },
+        -- Cars Earl sells (parked in the front row). Earl does the paperwork: they come
+        -- registered, saved to your vehicles (garages work). Bikes still need registering.
+        cars = {
+            { model = `emperor`,  label = 'Albany Emperor',    price = 5500,  note = 'Big old sedan. Floats like a boat.' },
+            { model = `tornado`,  label = 'Declasse Tornado',  price = 6500,  note = 'Classic. Rust is just character.' },
+            { model = `peyote`,   label = 'Vapid Peyote',      price = 9000,  note = 'Convertible. Top down, music up.' },
+            { model = `rancherxl`, label = 'Declasse Rancher XL', price = 12000, note = 'Truck. Hauls anything, goes anywhere.' },
+        },
+        soldCarSpot = vector4(-36.5, -1688.4, 29.4, 90.0), -- where a car you buy is parked (east end of the aisle, open to the driveway)
         bikes = {
             { model = `bagger`, label = 'Western Bagger', price = 7500, note = 'Old touring bike. Slow, but it runs.' },
             { model = `hexer`, label = 'LCC Hexer', price = 11000, note = 'Classic chopper. Real biker\'s bike.' },
