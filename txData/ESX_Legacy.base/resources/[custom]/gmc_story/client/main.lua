@@ -201,7 +201,7 @@ local function spawnShowBikes()
     local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
     for i, b in ipairs(d.bikes) do
         if loadModel(b.model, 15000) then
-            local x, y = besideEarl(-2.0 - i * 1.6, 1.0)
+            local x, y = besideEarl(2.0 + i * 1.6, 1.0) -- west of Earl, clear of the slanted back fence
             local v = CreateVehicle(b.model, x, y, z + 0.5, d.coords.w + 90.0, false, false)
             SetVehicleOnGroundProperly(v)
             SetVehicleDoorsLocked(v, 2)
@@ -230,14 +230,24 @@ local function spawnShowBikes()
             earlShow[#earlShow + 1] = v
         end
         for _, row in ipairs(L.rows) do
-            for _, x in ipairs(row.xs) do
-                local models = row.bikes and L.bikeModels or L.carModels
-                park(models[math.random(#models)], x, row.y, row.heading)
-            end
+            local models = row.bikes and L.bikeModels or L.carModels
+            for _, x in ipairs(row.xs or {}) do park(models[math.random(#models)], x, row.y, row.heading) end
+            for _, sp in ipairs(row.spots or {}) do park(models[math.random(#models)], sp[1], sp[2], row.heading) end
         end
         for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w + 90.0) end
     end
     print(('[gmc_story] Earl\'s lot: %d vehicles on display'):format(#earlShow))
+    -- sanity check: a fence between the middle of the lot and a vehicle = it's outside
+    local c = d.coords
+    for _, v in ipairs(earlShow) do
+        local p = GetEntityCoords(v)
+        local h = StartShapeTestRay(c.x, c.y, z + 0.6, p.x, p.y, z + 0.6, 1 + 16, 0, 0)
+        local ret, hit, at = GetShapeTestResult(h)
+        while ret == 1 do Wait(0) ret, hit, at = GetShapeTestResult(h) end
+        if hit == true or hit == 1 then
+            print(('[gmc_story] WARNING lot vehicle outside the fence at %.1f, %.1f (fence at %.1f, %.1f)'):format(p.x, p.y, at.x, at.y))
+        end
+    end
 end
 
 -- Earl's rounds: walk up to a vehicle, check it (clipboard, tires, wipe it down),

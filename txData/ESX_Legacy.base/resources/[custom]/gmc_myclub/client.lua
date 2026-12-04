@@ -1101,3 +1101,20 @@ RegisterNetEvent('gmc_myclub:cam', function(x, y, z, h, seconds)
     DestroyCam(cam, false)
     ClearFocus()
 end)
+
+-- Console check (gmcprobe x y z): how far are walls/fences from a point, in 16 directions.
+RegisterNetEvent('gmc_myclub:probe', function(x, y, z)
+    for i = 0, 15 do
+        local a = i * math.pi / 8
+        local dx, dy = math.sin(a), math.cos(a)
+        local h = StartShapeTestRay(x, y, z + 0.6, x + dx * 30.0, y + dy * 30.0, z + 0.6, 497, 0, 0)
+        local ret, hit, pos = GetShapeTestResult(h)
+        while ret == 1 do Wait(0) ret, hit, pos = GetShapeTestResult(h) end
+        hit = (hit == true or hit == 1)
+        if hit then
+            print(('[probe] dir %5.1f deg (dx %.2f dy %.2f): hit at %.1f, %.1f (%.1f m)'):format(i * 22.5, dx, dy, pos.x, pos.y, #(vector2(pos.x, pos.y) - vector2(x, y))))
+        else
+            print(('[probe] dir %5.1f deg: nothing within 30 m'):format(i * 22.5))
+        end
+    end
+end)
