@@ -31,7 +31,7 @@ Config.Customers = {
 }
 Config.ShopHours = { 6, 20 }
 Config.FoundingCost = 5000          -- bank: patches, colors, paperwork
-Config.MaxMembers = 30
+Config.MaxMembers = 60 -- 50+ members gets you a sit-down with the dominant club
 
 -- Center patches you can pick when you start your own club (original designs)
 Config.Patches = {

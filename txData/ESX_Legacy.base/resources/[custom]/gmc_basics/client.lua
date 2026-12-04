@@ -100,7 +100,9 @@ local function openMainMenu()
         opts[#opts + 1] = { title = 'Find my bike', icon = 'motorcycle', onSelect = function() ExecuteCommand('bike') end }
     end
     if has('gmc_club', 'IsMember') then
-        opts[#opts + 1] = { title = 'Gentlemen MC (club menu)', icon = 'users', onSelect = function() ExecuteCommand('club') end }
+        local okMe, me = pcall(function() return exports.gmc_club:Me() end)
+        if not okMe then me = nil end
+        opts[#opts + 1] = { title = ('%s (club menu)'):format(me and me.clubName or 'My club'), icon = 'users', onSelect = function() ExecuteCommand('club') end }
     end
     if has('gmc_myclub', 'HasClub') then
         opts[#opts + 1] = { title = 'My own club', icon = 'flag', onSelect = function() ExecuteCommand('myclub') end }

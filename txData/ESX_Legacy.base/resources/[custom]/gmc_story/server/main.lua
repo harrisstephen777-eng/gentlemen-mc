@@ -1,7 +1,18 @@
 local ESX = exports['es_extended']:getSharedObject()
 local A, M = Config.Arc1, Config.TestRide
-local DEACON
-for _, c in ipairs(A.clubs) do if c.id == Config.JoinClubId then DEACON = c end end
+local CLUB_BY_ID = {}
+for _, c in ipairs(A.clubs) do CLUB_BY_ID[c.id] = c end
+
+-- the story club you were taken into (gives the test ride), or nil
+local function memberOf(identifier)
+    if GetResourceState('gmc_club') ~= 'started' then return nil end
+    local ok, m = pcall(function() return exports.gmc_club:GetMember(identifier) end)
+    return ok and m or nil
+end
+local function myLeader(identifier)
+    local m = memberOf(identifier)
+    return m and CLUB_BY_ID[m.clubId] or nil
+end
 
 -- src -> { startedAt = os.time(), netId = bike network id or nil }
 local active = {}
@@ -48,7 +59,8 @@ local function stateFor(src)
         hasVest = done.a1_blank_vest == true,
         ownClub = ownClubOf(identifier),
         visited = visited,
-        joined = done.a1_m1_done == true,
+        joined = done.a1_m1_done == true and myLeader(identifier) ~= nil,
+        clubId = (memberOf(identifier) or {}).clubId,
         testRideDone = done[M.id] == true,
         active = active[src] ~= nil,
     }
@@ -211,12 +223,8 @@ lib.callback.register('gmc_story:visitClub', function(src, index)
     if not near(src, club.coords, 8.0) then return false end
     local identifier = identifierOf(src)
     mark(identifier, 'a1_club_' .. club.id)
-    if club.outcome == 'join' then
-        exports.gmc_club:JoinClub(src)
-        exports.gmc_club:AddRep(identifier, A.joinRep)
-        mark(identifier, 'a1_m1_done')
-    end
-    print(('[gmc_story] %s visited %s (%s)'):format(GetPlayerName(src), club.club, club.outcome))
+    pcall(function() exports.gmc_turf:AddStanding(identifier, club.id, 3) end) -- they know your face now
+    print(('[gmc_story] %s met %s'):format(GetPlayerName(src), club.club))
     return stateFor(src)
 end)
 
@@ -226,8 +234,10 @@ lib.callback.register('gmc_story:startTestRide', function(src)
     if not s.joined then return false, 'Who are you?' end
     if s.testRideDone then return false, 'You already did this.' end
     if active[src] then return false, 'You are already on it.' end
-    if not IsPartyNight(DEACON, gameTime()) then return false, ('Deacon isn\'t here. Come to the %s night party.'):format(GmcTime.Days[DEACON.night]) end
-    if not near(src, DEACON.coords, 6.0) then return false, 'Get closer to Deacon.' end
+    local DEACON = myLeader(identifierOf(src))
+    if not DEACON then return false, 'Who are you?' end
+    if not IsPartyNight(DEACON, gameTime()) then return false, ('%s isn\'t here. Come to the %s night party.'):format(DEACON.leader, GmcTime.Days[DEACON.night]) end
+    if not near(src, DEACON.coords, 6.0) then return false, ('Get closer to %s.'):format(DEACON.leader) end
     active[src] = { startedAt = os.time() }
     return true
 end)
@@ -242,9 +252,10 @@ lib.callback.register('gmc_story:completeTestRide', function(src)
     if not a then return false, 'You are not on a job.' end
     if os.time() - a.startedAt > M.timeLimit + 30 then
         active[src] = nil
-        return false, 'Too slow. Deacon doesn\'t wait.'
+        return false, 'Too slow. Nobody waits that long.'
     end
-    if not near(src, DEACON.coords, M.deliverRadius + 7.0) then return false, 'Bring it to Deacon.' end
+    local DEACON = myLeader(identifierOf(src))
+    if not DEACON or not near(src, DEACON.coords, M.deliverRadius + 7.0) then return false, 'Bring it back to the clubhouse.' end
 
     local veh = GetVehiclePedIsIn(GetPlayerPed(src), false)
     if veh == 0 or not a.netId or NetworkGetNetworkIdFromEntity(veh) ~= a.netId then
@@ -259,9 +270,8 @@ lib.callback.register('gmc_story:completeTestRide', function(src)
     local identifier, xPlayer = identifierOf(src)
     active[src] = nil
     mark(identifier, M.id)
-    exports.gmc_club:JoinClub(src) -- no-op if already in
     exports.gmc_club:AddRep(identifier, M.rewardRep)
-    xPlayer.addMoney(M.rewardMoney, 'Gentlemen MC: The Test Ride')
+    xPlayer.addMoney(M.rewardMoney, 'The Test Ride')
     print(('[gmc_story] %s completed %s (bike body %.0f)'):format(GetPlayerName(src), M.id, body))
     return true
 end)
@@ -312,6 +322,9 @@ lib.callback.register('gmc_story:attend', function(src, index)
     firstDay(identifier, t.abs)
     if (changed or 0) > 0 then
         pcall(function() exports.gmc_turf:AddStanding(identifier, club.id, 5) end)
+        local m = memberOf(identifier)
+        if m and m.clubId == club.id then pcall(function() exports.gmc_club:AddRep(identifier, 10) end) end -- your own club's party
+        pcall(function() exports.gmc_turf:Participated(src, club.id) end) -- they may decide they want you
         return true, true
     end
     return true, false
@@ -345,4 +358,20 @@ lib.callback.register('gmc_story:partyHistory', function(src, limit)
         end
     end
     return out
+end)
+
+
+-- gmc_turf: a club's invitation was accepted -> "Looking for a Home" is done
+exports('MarkJoined', function(src)
+    local identifier = identifierOf(src)
+    if not identifier then return false end
+    mark(identifier, 'a1_m1_done')
+    TriggerClientEvent('gmc_story:refresh', src, 'joined')
+    return true
+end)
+
+-- gmc_turf: has the Patch Maker given you a blank vest (looking for a club)?
+exports('HasVest', function(src)
+    local s = stateFor(src)
+    return s and s.hasVest and not s.ownClub or false
 end)

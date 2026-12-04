@@ -288,3 +288,12 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - **Gun license** also at the Ammu-Nation counter (gmc_cityhall `Config.GunCounter`); ox_inventory's own license point is off (data/licenses.lua empty).
 - **Phone apps**: Maps (to-dos, home, categories nearest-first with distance + direction), Homes (buy straight from the phone), Rides (shows once you own a vehicle: papers, delivery from the garage, find it, impound). Rows can open sub-pages (`sub`), B goes back. Console: `gmcphone <n>` / `gmcphone sub<row>`.
 - Console `gmcheal`: prints health/death info and patches the player up.
+
+## Added 2026-12-04 (night): clubs are earned, the dominant club, cartel supply
+- **Gentlemen MC is gone.** Its clubhouse (East Vinewood) belongs to the **Steel Pilgrims MC** (leader Deacon). DB rows were migrated (`gentlemen` -> `steel_pilgrims`).
+- **gmc_club is multi-club**: `gmc_members.club_id`, one stash per club (`gmc_club_stash_<id>`), clubhouse per club in `Config.Clubs`. Rank-ups are automatic from rep (`Config.RankRep`); officer = rank 3+.
+- **No guaranteed patch**: meeting a leader only adds standing. After each party you attend, gmc_turf `Participated` may roll an invitation from one club (weighted by standing; `Config.Join`). Accept/decline (decline costs standing). The test ride comes from whichever club takes you in.
+- **Grim Wardens (dominant)** only invite **officers of another club** (`maybeGrimInvite`, daily). Joining them makes you a dominant-club member: discount + supply runs.
+- **World** (`gmc_settings.turf_world`): each club's members and stance toward the dominant club. Daily tick: growth, standing decay (alliances drop below `keep`), ally drift, **sit-downs at 50+ members** (patch over / ally / enemy; the player decides when it's their club or they hold the compound), and the dominant club **attacks its enemies** (live fight if you're at that clubhouse).
+- **Compound**: 60 members (NPC), fights come in waves (`Config.Takeover.maxAlive`). Holding it yourself: recruit members ($1000, need 50).
+- **gmc_supply** (new): the compound shelf is finite. Owner orders from the cartel (paid up front); members take runs. Drop is random: docks, air drop (plane + smoke), water (boat provided) or a port container (cut the lock, alarm chance). Ambush chance. Deliver to the compound. Console: `gmcsupply ready|clear|method <m> <spot>`, `gmcturf day|invite <club>|grim|sit <club>|attack <club>`.

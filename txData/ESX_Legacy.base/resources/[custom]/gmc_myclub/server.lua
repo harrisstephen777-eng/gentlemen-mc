@@ -239,3 +239,17 @@ RegisterCommand('gmcprobe', function(src, args)
     if src ~= 0 then return end
     TriggerClientEvent('gmc_myclub:probe', -1, tonumber(args[1]), tonumber(args[2]), tonumber(args[3]))
 end, true)
+
+-- gmc_turf: the dominant club hit this club (its enemy). Removes the newest
+-- members (never the president - that's the player). Returns how many.
+exports('LoseMembers', function(identifier, n)
+    local c = clubs[identifier]
+    if not c then return 0 end
+    local lost = 0
+    while lost < n and #c.members > 0 do
+        local m = table.remove(c.members)
+        MySQL.update.await('DELETE FROM gmc_myclub_members WHERE id = ?', { m.id })
+        lost = lost + 1
+    end
+    return lost
+end)

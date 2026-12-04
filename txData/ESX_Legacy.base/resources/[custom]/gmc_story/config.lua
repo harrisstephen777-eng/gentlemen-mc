@@ -113,11 +113,12 @@ Config.Arc1 = {
         .. 'Go see the **Patch Maker** in Vinewood (on your map). Tell him you want to prospect and he\'ll give you a **blank vest** - '
         .. 'no club wears you yet. Or tell him you want to **start your own club**.\n\n'
         .. 'No ride? Open the **phone** (D-pad Up > Phone) and **call a cab**.',
-    clubsIntro = 'Five motorcycle clubs run this city. Their **clubhouses are on your map**.\n\n'
+    clubsIntro = 'Five motorcycle clubs run this city - and a sixth, the **Grim Wardens**, runs all of them from their compound. The clubhouses are **on your map**.\n\n'
         .. 'Each club\'s leader is only at the clubhouse on that club\'s party night, **20:00 - 04:00**:\n'
         .. '- Rust Devils MC: **Tuesday**\n- Iron Saints MC: **Thursday**\n- Black Vultures MC: **Friday**\n'
-        .. '- Gentlemen MC: **Saturday**\n- Coyote Kings MC: **Sunday**\n\n'
-        .. 'Wear your blank vest and go talk to them. Find one worth wearing a patch for.',
+        .. '- Steel Pilgrims MC: **Saturday**\n- Coyote Kings MC: **Sunday**\n\n'
+        .. '**Nobody owes you a patch.** Show up at their parties, do business with them, be around. '
+        .. 'When a club decides it wants you, its leader will reach out - which club that is, is up to them. Check phone > Clubs to see where you stand.',
     joinRep = 5,
     clubhouseBlip = { sprite = 492, colour = 4, scale = 0.9 }, -- 492 = biker clubhouse icon
     -- party-goers spawned around each leader on party night (vanilla peds)
@@ -127,28 +128,28 @@ Config.Arc1 = {
         { model = `a_f_y_hippie_01`, scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(1.0, 4.5, 0.0) },
     },
     partyBikes = { `bagger`, `hexer` },
+    -- First meeting with each leader. No club takes you in on the spot:
+    -- invitations come later (gmc_turf), from how much you show up for them.
     clubs = {
         {
             id = 'rust_devils', night = 2, club = 'Rust Devils MC', leader = 'Mama Jo', title = 'President, Rust Devils MC',
             model = `a_f_m_salton_01`, scenario = 'WORLD_HUMAN_SMOKING',
             coords = vector4(722.0, -1072.0, 22.2, 180.0), -- behind the paint & spray, La Mesa (they run it)
             bike = `zombiea`,
-            outcome = 'decline',
             dialog = 'A gray-haired woman in a greasy cut looks at your blank vest and laughs.\n\n'
                 .. '"Prospect, huh? We run the paint shop. Half the bikes that roll in here got lifted off other riders - '
-                .. 'we strip \'em, paint \'em, sell \'em back. You\'d be stealing from bikers. Still interested?"\n\n'
-                .. '*A club that robs other riders. That\'s not a code.*',
-            button = 'Walk away',
+                .. 'we strip \'em, paint \'em, sell \'em back."\n\n'
+                .. '"We don\'t patch strangers. Hang around, make yourself useful, and maybe I\'ll remember your name."',
+            button = 'We\'ll see',
         },
         {
             id = 'iron_saints', night = 4, club = 'Iron Saints MC', leader = 'Rusty', title = 'President, Iron Saints MC',
             model = `a_m_m_salton_02`, scenario = 'WORLD_HUMAN_DRINKING',
             coords = vector4(127.9, -1298.5, 29.2, 210.0), -- strip club lot, Strawberry
             bike = `hexer`,
-            outcome = 'reject',
             dialog = 'A wiry old biker blocks your way before you get close.\n\n'
                 .. '"Blank vest. Cute. Saints don\'t take walk-ins - you get vouched for or you get lost."\n\n'
-                .. 'He spits on the ground. "Nobody here knows you. Beat it."',
+                .. 'He spits on the ground. "Nobody here knows you. Keep showing your face and that might change. Might."',
             button = 'Leave',
         },
         {
@@ -156,41 +157,39 @@ Config.Arc1 = {
             model = `a_m_y_methhead_01`, scenario = 'WORLD_HUMAN_SMOKING_POT',
             coords = vector4(-1200.0, -1570.0, 4.6, 120.0), -- Vespucci Beach
             bike = `zombiea`,
-            outcome = 'decline',
-            dialog = 'Skeeter grins with half his teeth. "Fresh meat! Sure, you\'re in, no questions."\n\n'
-                .. '"First job\'s easy - we lean on the corner stores on Grove, take a cut, and anybody who don\'t pay gets their window busted. Old ladies pay the fastest."\n\n'
-                .. '*These guys have no code. They prey on their own neighborhood. This isn\'t what you\'re looking for.*',
-            button = 'Walk away',
+            dialog = 'Skeeter grins with half his teeth. "Fresh meat!"\n\n'
+                .. '"We lean on the corner stores on Grove, take a cut, and anybody who don\'t pay gets their window busted. '
+                .. 'Old ladies pay the fastest."\n\n'
+                .. '"Come party with us a few times. If the boys like you, we\'ll talk."',
+            button = 'Maybe',
         },
         {
             id = 'coyote_kings', night = 0, club = 'Coyote Kings MC', leader = 'Bishop', title = 'President, Coyote Kings MC',
             model = `a_m_m_og_boss_01`, scenario = 'WORLD_HUMAN_DRINKING',
             coords = vector4(-1388.0, -586.0, 30.2, 30.0), -- Del Perro, by the club on the boulevard
             bike = `daemon`,
-            outcome = 'reject',
-            dialog = 'A big man in a pressed cut hears you out, then shakes his head.\n\n'
-                .. '"You seem all right. But the Kings are full - twenty patches and we keep it that way. '
-                .. 'No prospects this year."\n\n'
-                .. '"Talk to the Gentlemen. Deacon\'s old school. He\'ll tell you straight."',
+            dialog = 'A big man in a pressed cut hears you out.\n\n'
+                .. '"You seem all right. But the Kings are picky - we keep our numbers tight. '
+                .. 'A man earns a seat at our table by being around a long time."\n\n'
+                .. '"The Steel Pilgrims are old school too. Deacon will tell you straight."',
             button = 'Thanks',
         },
         {
-            id = 'gentlemen', night = 6, club = 'Gentlemen MC', leader = 'Deacon', title = 'Road Captain, Gentlemen MC',
+            id = 'steel_pilgrims', night = 6, club = 'Steel Pilgrims MC', leader = 'Deacon', title = 'Road Captain, Steel Pilgrims MC',
             model = `a_m_m_hillbilly_01`, scenario = 'WORLD_HUMAN_SMOKING',
             coords = vector4(982.0, -103.5, 74.8, 225.0), -- clubhouse, East Vinewood
             bike = `daemon`,
-            outcome = 'join',
             dialog = 'A heavy-set biker in a worn leather cut looks at your blank vest, then at you.\n\n'
                 .. '"Heard you\'ve been shopping around. Some clubs won\'t take a stranger. Some take anybody - and that\'s worse."\n\n'
-                .. '"Gentlemen MC runs on three things: **respect, loyalty, family.** We don\'t rob our own and we don\'t back down. '
-                .. 'You want in, you start at the bottom - a Hang-around. You show up, you listen, you earn it."',
-            button = 'I want in',
+                .. '"The Steel Pilgrims run on three things: **respect, loyalty, family.** Nobody walks in here. '
+                .. 'You show up, you listen, you earn it - and one day we decide."',
+            button = 'Fair enough',
         },
     },
 }
 
--- The club that takes you in (and gives Mission 2). Must match an id above.
-Config.JoinClubId = 'gentlemen'
+-- No club is fixed: the test ride comes from whichever club takes you in.
+Config.JoinClubId = nil
 
 -- Mission 2 "The Test Ride" - given by Deacon (last club above) after joining.
 Config.TestRide = {

@@ -1,9 +1,7 @@
 local ESX = exports['es_extended']:getSharedObject()
 local A, M = Config.Arc1, Config.TestRide
 local CLUBS = A.clubs
-local DEACON_INDEX = #CLUBS
-for i, c in ipairs(CLUBS) do if c.id == Config.JoinClubId then DEACON_INDEX = i end end
-local DEACON = CLUBS[DEACON_INDEX]
+local DEACON_INDEX, DEACON = nil, CLUBS[#CLUBS] -- your club's leader (set from the state)
 
 local state = nil          -- from server: { bikeRegistered, hasVest, ownClub, visited, joined, testRideDone, active }
 local leaders = {}         -- club index -> { ped, bike }
@@ -112,8 +110,16 @@ exports('Tonight', function()
     return out
 end)
 
+local function syncLeader()
+    DEACON_INDEX = nil
+    for i, c in ipairs(CLUBS) do
+        if type(state) == 'table' and c.id == state.clubId then DEACON_INDEX, DEACON = i, c end
+    end
+end
+
 local function refreshState()
     state = lib.callback.await('gmc_story:getState', false)
+    syncLeader()
     return state
 end
 
@@ -167,7 +173,7 @@ local function updateObjective()
     elseif state.ownClub or not state.bikeRegistered then
         return
     elseif state.joined and not state.testRideDone then
-        target, label = DEACON.coords, ('The Test Ride: talk to Deacon (%s)'):format(partyLabel(DEACON))
+        target, label = DEACON.coords, ('The Test Ride: talk to ' .. DEACON.leader .. ' (%s)'):format(partyLabel(DEACON))
     end
     if not target then return end
     objectiveBlip = AddBlipForCoord(target.x, target.y, target.z)
@@ -193,7 +199,7 @@ local function showClubsIntro()
 end
 
 -- gmc_myclub tells us when the Patch Maker gave you a vest or set up your own club
-AddEventHandler('gmc_story:refresh', function(what)
+RegisterNetEvent('gmc_story:refresh'); AddEventHandler('gmc_story:refresh', function(what)
     if not refreshState() then return end
     updateObjective()
     if what == 'vest' then
@@ -830,7 +836,7 @@ end
 
 local function failRide(reason)
     TriggerServerEvent('gmc_story:failTestRide')
-    say('Deacon', reason .. ' Come see me when you want another shot.', 'error')
+    say(DEACON.leader, reason .. ' Come see me when you want another shot.', 'error')
     PlaySoundFrontend(-1, 'ScreenFlash', 'MissionFailedSounds', true)
     cleanupRide(true)
     updateObjective()
@@ -855,7 +861,7 @@ local function spawnRideBike()
     SetBlipSprite(mission.bikeBlip, 226)
     SetBlipColour(mission.bikeBlip, 5)
     SetBlipRoute(mission.bikeBlip, true)
-    nameBlip(mission.bikeBlip, 'Deacon\'s bike')
+    nameBlip(mission.bikeBlip, '' .. DEACON.leader .. '\'s bike')
 end
 
 local function passRide(ped, bike)
@@ -865,7 +871,7 @@ local function passRide(ped, bike)
     PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
     lib.alertDialog({
         header = 'Mission passed: The Test Ride',
-        content = ('"Not a scratch on her." Deacon pockets the keys and almost smiles.\n\n'
+        content = ('"Not a scratch on her." ' .. DEACON.leader .. ' pockets the keys and almost smiles.\n\n'
             .. '"Alright, hang-around. You can follow orders. Keep showing up and the club will notice."\n\n'
             .. '**+%d club rep  |  +$%d**  -  type **/club** to see your standing.'):format(M.rewardRep, M.rewardMoney),
         centered = true,
@@ -882,8 +888,8 @@ local function startTestRide()
     SetBlipSprite(mission.pickupBlip, 226)
     SetBlipColour(mission.pickupBlip, 5)
     SetBlipRoute(mission.pickupBlip, true)
-    nameBlip(mission.pickupBlip, 'Pick up Deacon\'s bike')
-    say('Deacon', 'Black Daemon, parked outside the custom shop in Burton. It\'s on your map.')
+    nameBlip(mission.pickupBlip, 'Pick up ' .. DEACON.leader .. '\'s bike')
+    say(DEACON.leader, 'Black Daemon, parked outside the custom shop in Burton. It\'s on your map.')
 
     CreateThread(function()
         while mission do
@@ -892,7 +898,7 @@ local function startTestRide()
             local left = math.floor((mission.deadline - GetGameTimer()) / 1000)
             local bike = mission.bike
 
-            if left <= 0 then failRide('Too slow. Deacon doesn\'t wait.') break end
+            if left <= 0 then failRide('Too slow. ' .. DEACON.leader .. ' doesn\'t wait.') break end
             if IsEntityDead(ped) then failRide('You got yourself killed.') break end
             if bike and not DoesEntityExist(bike) then failRide('His bike is gone.') break end
             if bike and (IsEntityDead(bike) or GetVehicleBodyHealth(bike) < M.minBodyHealth
@@ -902,7 +908,7 @@ local function startTestRide()
 
             local mins, secs = math.floor(left / 60), left % 60
             if mission.phase == 'pickup' then
-                setText(('Get Deacon\'s bike - %d:%02d'):format(mins, secs))
+                setText(('Get ' .. DEACON.leader .. '\'s bike - %d:%02d'):format(mins, secs))
                 if not bike and #(GetEntityCoords(ped) - M.pickup.xyz) < 150.0 then
                     spawnRideBike()
                 elseif bike and GetVehiclePedIsIn(ped, false) == bike then
@@ -913,17 +919,17 @@ local function startTestRide()
                     SetBlipSprite(mission.returnBlip, 226)
                     SetBlipColour(mission.returnBlip, 5)
                     SetBlipRoute(mission.returnBlip, true)
-                    nameBlip(mission.returnBlip, 'Bring it to Deacon')
-                    say('Deacon', 'Got it? Now ride it back to me. Easy on the paint.')
+                    nameBlip(mission.returnBlip, 'Bring it to ' .. DEACON.leader .. '')
+                    say(DEACON.leader, 'Got it? Now ride it back to me. Easy on the paint.')
                 end
             else
-                setText(('Ride it back to Deacon - %d:%02d  |  bike %d%%'):format(
+                setText(('Ride it back to ' .. DEACON.leader .. ' - %d:%02d  |  bike %d%%'):format(
                     mins, secs, math.floor(math.max(0, GetVehicleBodyHealth(bike)) / 10)))
                 if GetVehiclePedIsIn(ped, false) == bike
                     and #(GetEntityCoords(ped) - DEACON.coords.xyz) <= M.deliverRadius then
                     local ok, msg = lib.callback.await('gmc_story:completeTestRide', false)
                     if ok then passRide(ped, bike) break end
-                    if msg then say('Deacon', msg, 'error') end
+                    if msg then say(DEACON.leader, msg, 'error') end
                     if not refreshState().active then cleanupRide(true) updateObjective() break end
                     Wait(3000)
                 end
@@ -936,12 +942,12 @@ end
 
 local function testRideOffer()
     if state.testRideDone then
-        say('Deacon', 'Keep your nose clean, hang-around. More work soon.')
+        say(DEACON.leader, 'Keep your nose clean, hang-around. More work soon.')
         return
     end
     if mission then return end
     local choice = lib.alertDialog({
-        header = 'Deacon - The Test Ride',
+        header = '' .. DEACON.leader .. ' - The Test Ride',
         content = '"Words are cheap. Let\'s see if you can follow orders."\n\n'
             .. '"One of our bikes is sitting outside the custom shop in Burton. Bring it back here in **8 minutes**. '
             .. 'Scratch it up and don\'t bother coming back."',
@@ -951,7 +957,7 @@ local function testRideOffer()
     })
     if choice ~= 'confirm' then return end
     local ok, msg = lib.callback.await('gmc_story:startTestRide', false)
-    if ok then startTestRide() else say('Deacon', msg or 'Not now.', 'error') end
+    if ok then startTestRide() else say(DEACON.leader, msg or 'Not now.', 'error') end
 end
 
 local function talkTo(i)
@@ -986,27 +992,19 @@ local function talkTo(i)
         local newState = lib.callback.await('gmc_story:visitClub', false, i)
         if not newState then say(c.leader, 'Get closer.', 'error') return end
         state = newState
-        if c.outcome == 'join' then
-            PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
-            lib.alertDialog({
-                header = 'Mission passed: Looking for a Home',
-                content = ('You\'re a **Hang-around** with %s now. **+%d club rep.**\n\n'
-                    .. 'Deacon: "Don\'t get comfortable. Talk to me again when you\'re ready to prove yourself."'):format(c.club, A.joinRep),
-                centered = true,
-            })
-        else
-            say('Objective', 'Not this club. The other clubhouses are on your map - try another party night.')
-        end
+        syncLeader()
+        say('Objective', ('%s knows your face now. Keep coming to their parties and doing business with them - when a club wants you, they\'ll reach out. Phone > Clubs shows where you stand.'):format(c.club), 'inform')
         updateObjective()
         return
     end
 
-    if c.outcome == 'reject' then
-        say(c.leader, 'You again? I said get lost.')
-    elseif c.outcome == 'join' then
-        say(c.leader, 'Good to see you, hang-around.')
+    if state.clubId == c.id then
+        say(c.leader, 'Good to see you, brother.')
+    elseif state.clubId then
+        say(c.leader, 'You ride with another club now. Enjoy the party - and behave.')
     else
-        say(c.leader, 'Changed your mind? Ha. We\'ll be here.')
+        local lines = { 'Back again? Grab a beer.', 'Still around, huh. Good.', 'We see you. Keep showing up.', 'Not tonight. Maybe someday.' }
+        say(c.leader, lines[math.random(#lines)])
     end
 end
 

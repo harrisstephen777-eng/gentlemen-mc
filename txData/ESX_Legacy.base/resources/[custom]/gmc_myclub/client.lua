@@ -613,10 +613,12 @@ local function foundClub()
     local name, patch, colorIdx = input[1], input[2], input[3]
     local ok, msg = lib.callback.await('gmc_myclub:found', false, name, colorIdx, patch, false)
     if not ok and msg == 'leave' then
+        local cur = GetResourceState('gmc_club') == 'started' and exports.gmc_club:Me() or nil
+        local cn = cur and cur.clubName or 'your club'
         local a = lib.alertDialog({
-            header = 'Leave Gentlemen MC?',
-            content = 'You\'re riding with Gentlemen MC right now. Starting your own club means taking off their patch for good. Deacon won\'t forget it.',
-            centered = true, cancel = true, labels = { confirm = 'Start my own club', cancel = 'Stay with Gentlemen MC' },
+            header = ('Leave %s?'):format(cn),
+            content = ('You\'re riding with %s right now. Starting your own club means taking off their patch for good. %s won\'t forget it.'):format(cn, cur and cur.leader or 'Their president'),
+            centered = true, cancel = true, labels = { confirm = 'Start my own club', cancel = ('Stay with %s'):format(cn) },
         })
         if a ~= 'confirm' then return end
         ok, msg = lib.callback.await('gmc_myclub:found', false, name, colorIdx, patch, true)

@@ -1,17 +1,26 @@
 local ESX = exports['es_extended']:getSharedObject()
 local C = Config
+local CW = C.World
 
 -- Who holds the compound (saved in gmc_settings 'turf'):
---   { kind = 'npc', club, name, guards }  or
---   { kind = 'player', owner = identifier, clubKey, name, guards, pot, lastDay, nextRaid, warned }
+--   { kind = 'npc', club, name, members, stock }  or
+--   { kind = 'player', owner = identifier, clubKey, name, guards, pot, lastDay, nextRaid, warned, stock }
 local turf = nil
-local war = nil          -- { src, kind = 'takeover' | 'raid', started }
+-- The rest of the city (saved in 'turf_world'):
+--   clubs[id] = { members, stance = 'neutral' | 'ally' | 'patched' | 'enemy' (toward the dominant club), lastSit }
+--   own[identifier] = { stance, lastSit } for clubs players founded
+--   lastDay, sit = pending sit-down for a player { [identifier] = { clubId|own, name, offer, expires } }
+local W = nil
+local war = nil          -- { src, kind = 'takeover' | 'raid' | 'clubhouse', started, clubId }
 local lastWarEnd = 0
 local dealt = {}         -- identifier:club:partyDay:item -> true (one deal per party per product)
+local invites = {}       -- identifier -> { clubId, name, leader, grim }
 
 local PRODUCT, CLUB = {}, {}
 for _, p in ipairs(C.Product) do PRODUCT[p.id] = p end
 for _, c in ipairs(C.Clubs) do CLUB[c.id] = c end
+local HOME = { id = C.Home.id, name = C.Home.name, leader = C.Home.leader, coords = C.Compound.center }
+local function clubInfo(id) return CLUB[id] or (id == HOME.id and HOME) or nil end
 
 local function now() return exports.gmc_time:GetTime() end
 local function absMin(t) return t.abs * 1440 + t.hour * 60 + t.minute end
@@ -20,15 +29,28 @@ local function notifyAll(title, text, kind)
     TriggerClientEvent('gmc_basics:notify', -1, { title = title, description = text, type = kind or 'inform', duration = 12000 })
 end
 local function notify(src, title, text, kind)
-    TriggerClientEvent('gmc_basics:notify', src, { title = title, description = text, type = kind or 'inform', duration = 10000 })
+    TriggerClientEvent('gmc_basics:notify', src, { title = title, description = text, type = kind or 'inform', duration = 12000 })
 end
+local function xp(src) return ESX.GetPlayerFromId(src) end
+local function srcOf(identifier) local x = ESX.GetPlayerFromIdentifier(identifier) return x and x.source end
+local function rnd(r) return math.random(r[1], r[2]) end
 
+local function freshStock() local s = {} for k, v in pairs(C.StartStock) do s[k] = v end return s end
 local function npcTurf()
-    return { kind = 'npc', club = C.Home.id, name = C.Home.name, guards = C.Takeover.defenders }
+    return { kind = 'npc', club = C.Home.id, name = C.Home.name, members = CW.homeMembers, stock = freshStock() }
 end
 
 local function save()
     MySQL.update('REPLACE INTO gmc_settings (setting_key, setting_value) VALUES (?, ?)', { 'turf', json.encode(turf) })
+end
+local function saveWorld()
+    MySQL.update('REPLACE INTO gmc_settings (setting_key, setting_value) VALUES (?, ?)', { 'turf_world', json.encode(W) })
+end
+
+local function newWorld(day)
+    local w = { clubs = {}, own = {}, sit = {}, lastDay = day }
+    for _, c in ipairs(C.Clubs) do w.clubs[c.id] = { members = rnd(CW.startMembers), stance = 'neutral', lastSit = day } end
+    return w
 end
 
 local function scheduleRaid()
@@ -38,6 +60,8 @@ local function scheduleRaid()
     turf.warned = false
 end
 
+local function defenders() return turf.kind == 'npc' and (turf.members or CW.homeMembers) or (turf.guards or 0) end
+
 MySQL.ready(function()
     MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_turf_stock (
         identifier VARCHAR(60) NOT NULL, item VARCHAR(20) NOT NULL, count INT NOT NULL DEFAULT 0,
@@ -46,33 +70,55 @@ MySQL.ready(function()
         identifier VARCHAR(60) NOT NULL, club_id VARCHAR(30) NOT NULL,
         standing INT NOT NULL DEFAULT 0, allied TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (identifier, club_id))]])
+    MySQL.query.await('ALTER TABLE gmc_turf_standing ADD COLUMN IF NOT EXISTS last_day INT NOT NULL DEFAULT 0')
+    -- the Gentlemen MC is gone: that clubhouse belongs to the Steel Pilgrims now
+    MySQL.query.await("UPDATE IGNORE gmc_turf_standing SET club_id = 'steel_pilgrims', standing = 0, allied = 0 WHERE club_id = 'gentlemen'")
+    MySQL.query.await("DELETE FROM gmc_turf_standing WHERE club_id = 'gentlemen'")
+    pcall(function() MySQL.query.await("UPDATE IGNORE gmc_party_log SET club_id = 'steel_pilgrims' WHERE club_id = 'gentlemen'") end)
+    pcall(function() MySQL.query.await("UPDATE IGNORE gmc_story SET mission = 'a1_club_steel_pilgrims' WHERE mission = 'a1_club_gentlemen'") end)
+
     local saved = MySQL.scalar.await('SELECT setting_value FROM gmc_settings WHERE setting_key = ?', { 'turf' })
     turf = saved and json.decode(saved) or npcTurf()
-    if not saved then save() end
-    print(('[gmc_turf] %s holds the compound'):format(turf.name))
+    if turf.clubKey == 'gentlemen' then turf = npcTurf() end
+    if turf.kind == 'npc' then turf.members = math.max(turf.members or 0, CW.homeMembers) end
+    turf.stock = turf.stock or freshStock()
+    save()
+    local savedW = MySQL.scalar.await('SELECT setting_value FROM gmc_settings WHERE setting_key = ?', { 'turf_world' })
+    W = savedW and json.decode(savedW) or newWorld(now().abs)
+    W.own, W.sit = W.own or {}, W.sit or {}
+    for _, c in ipairs(C.Clubs) do
+        W.clubs[c.id] = W.clubs[c.id] or { members = rnd(CW.startMembers), stance = 'neutral', lastSit = W.lastDay }
+    end
+    W.clubs.gentlemen = nil
+    saveWorld()
+    print(('[gmc_turf] %s holds the compound with %d members'):format(turf.name, defenders()))
 end)
 
--- ------------------------------------------------------------------ players
-local function xp(src) return ESX.GetPlayerFromId(src) end
-
--- your club: one you founded (Patch Maker), or the Gentlemen if you're patched in
+-- ------------------------------------------------------------------ players and their clubs
+-- your club: one you founded (Patch Maker), or the club that took you in (gmc_club)
 local function clubOf(src)
     local xPlayer = xp(src)
     if not xPlayer then return nil end
     local id = xPlayer.identifier
     local ok, c = pcall(function() return exports.gmc_myclub:GetClub(id) end)
-    if ok and c and c.name then return { key = 'own:' .. id, name = c.name } end
+    if ok and c and c.name then return { key = 'own:' .. id, name = c.name, own = true, members = #(c.members or {}), rank = 6, officer = true } end
     local ok2, m = pcall(function() return exports.gmc_club:GetMember(id) end)
-    if ok2 and m then return { key = 'gentlemen', name = 'Gentlemen MC' } end
+    if ok2 and m then return { key = m.clubId, name = m.clubName, rank = m.rank, officer = m.officer, rankLabel = m.rankLabel } end
     return nil
 end
 
+local function dominantKey() return turf.kind == 'npc' and turf.club or turf.clubKey end
 local function isMine(club) return turf and turf.kind == 'player' and club and club.key == turf.clubKey end
+-- members of the dominant club: the owner's crew, or Grim Wardens patches while they hold it
+local function isDominantMember(club) return club ~= nil and club.key == dominantKey() end
+
+local ALL_IDS = {}
+for _, c in ipairs(C.Clubs) do ALL_IDS[#ALL_IDS + 1] = c.id end
+ALL_IDS[#ALL_IDS + 1] = HOME.id
 
 local function ensureStanding(identifier)
-    for _, c in ipairs(C.Clubs) do
-        MySQL.insert.await('INSERT IGNORE INTO gmc_turf_standing (identifier, club_id, standing, allied) VALUES (?, ?, ?, 0)',
-            { identifier, c.id, c.id == 'gentlemen' and C.Alliance.startGentlemen or 0 })
+    for _, id in ipairs(ALL_IDS) do
+        MySQL.insert.await('INSERT IGNORE INTO gmc_turf_standing (identifier, club_id, standing, allied) VALUES (?, ?, 0, 0)', { identifier, id })
     end
 end
 
@@ -86,10 +132,10 @@ local function standings(identifier)
 end
 
 local function addStanding(identifier, clubId, n)
-    if not CLUB[clubId] then return end
+    if not clubInfo(clubId) then return end
     ensureStanding(identifier)
-    MySQL.update.await('UPDATE gmc_turf_standing SET standing = LEAST(100, GREATEST(-100, standing + ?)) WHERE identifier = ? AND club_id = ?',
-        { n, identifier, clubId })
+    MySQL.update.await([[UPDATE gmc_turf_standing SET standing = LEAST(100, GREATEST(-100, standing + ?)),
+        last_day = IF(? > 0, ?, last_day) WHERE identifier = ? AND club_id = ?]], { n, n, now().abs, identifier, clubId })
 end
 exports('AddStanding', addStanding)
 
@@ -125,16 +171,25 @@ local function partyHere(src)
     end
 end
 
+-- a club's stance toward the dominant club (patched/ally = on its side)
+local function stanceOf(id) return W.clubs[id] and W.clubs[id].stance or 'neutral' end
+local function sidesWithDominant(id) local s = stanceOf(id) return s == 'ally' or s == 'patched' end
+
 -- clubs that are not on your side when you hold the compound
 local function coalitionFor(identifier, ownKey)
     local st = standings(identifier)
-    local against, allies = {}, {}
+    local against, allies, enemies = {}, {}, 0
     for _, c in ipairs(C.Clubs) do
-        if not (ownKey == 'gentlemen' and c.id == 'gentlemen') then
-            if st[c.id] and st[c.id].allied then allies[#allies + 1] = c.name else against[#against + 1] = c.name end
+        if c.id ~= ownKey then
+            if (st[c.id] and st[c.id].allied) or (turf.kind == 'player' and sidesWithDominant(c.id)) then
+                allies[#allies + 1] = c.name
+            else
+                against[#against + 1] = c.name
+                if stanceOf(c.id) == 'enemy' then enemies = enemies + 1 end
+            end
         end
     end
-    return against, allies
+    return against, allies, enemies
 end
 
 -- ------------------------------------------------------------------ state for the phone / client
@@ -145,21 +200,35 @@ lib.callback.register('gmc_turf:state', function(src)
     local mine = isMine(club)
     local t = now()
     local against, allies = coalitionFor(xPlayer.identifier, club and club.key)
+    local world = {}
+    for _, c in ipairs(C.Clubs) do world[c.id] = { members = W.clubs[c.id].members, stance = W.clubs[c.id].stance } end
+    local inv = invites[xPlayer.identifier]
+    local sit = W.sit[xPlayer.identifier]
     return {
-        dominant = turf.name, npc = turf.kind == 'npc', mine = mine,
+        dominant = turf.name, dominantKey = dominantKey(), npc = turf.kind == 'npc', mine = mine, member = isDominantMember(club),
         club = club and club.name or false, clubKey = club and club.key or false,
-        guards = turf.guards, maxGuards = C.Guards.max,
+        rankLabel = club and club.rankLabel or false, officer = club and club.officer or false,
+        ownStance = club and club.own and (W.own[xPlayer.identifier] or {}).stance or nil, ownMembers = club and club.own and club.members or nil,
+        members = defenders(), need = C.Guards.need, maxGuards = C.Guards.max, guards = turf.guards or 0,
+        shelf = turf.stock,
         pot = mine and (turf.pot or 0) or 0,
         raidIn = mine and turf.nextRaid and math.max(0, turf.nextRaid - absMin(t)) or false,
-        stock = stock(xPlayer.identifier), standing = standings(xPlayer.identifier),
+        stock = stock(xPlayer.identifier), standing = standings(xPlayer.identifier), world = world,
         against = against, allies = allies,
+        invite = inv and { clubId = inv.clubId, name = inv.name, leader = inv.leader } or false,
+        sit = sit and { name = sit.name, offer = sit.offer } or false,
         war = war and war.kind or false, myWar = war and war.src == src or false,
     }
 end)
 
 -- ------------------------------------------------------------------ the quartermaster
 local function atQuartermaster(src) return #(pos(src) - C.Compound.quartermaster.xyz) < 8.0 end
-local function priceFor(src, base) return isMine(clubOf(src)) and math.floor(base * (1 - C.OwnerDiscount)) or base end
+local function priceFor(src, base)
+    local club = clubOf(src)
+    if isMine(club) or isDominantMember(club) then return math.floor(base * (1 - C.OwnerDiscount)) end
+    if club and sidesWithDominant(club.key) then return math.floor(base * 0.85) end
+    return base
+end
 
 lib.callback.register('gmc_turf:buy', function(src, item, qty)
     local xPlayer = xp(src)
@@ -168,9 +237,25 @@ lib.callback.register('gmc_turf:buy', function(src, item, qty)
     if not xPlayer or not p or qty < 1 or qty > 50 then return false, 'Huh?' end
     if not atQuartermaster(src) then return false, 'Talk to the quartermaster.' end
     if war then return false, 'Not now - there\'s a war on.' end
+    local shelf = turf.stock[item] or 0
+    if shelf < qty then
+        return false, shelf == 0 and ('Out of %s. The next shipment hasn\'t come in.'):format(p.label)
+            or ('Only %d %s%s of %s left on the shelf.'):format(shelf, p.unit, shelf == 1 and '' or 's', p.label)
+    end
+    local club = clubOf(src)
+    if isMine(club) then
+        -- it's your product: take it off the shelf for nothing
+        turf.stock[item] = shelf - qty
+        save()
+        addStock(xPlayer.identifier, item, qty)
+        return true, ('You take %d %s%s of %s off the shelf. It\'s in your stash.'):format(qty, p.unit, qty == 1 and '' or 's', p.label)
+    end
     local total = priceFor(src, p.buy) * qty
     if not pay(src, xPlayer, total) then return false, ('That\'s $%d. Dirty money or cash.'):format(total) end
+    turf.stock[item] = shelf - qty
+    save()
     addStock(xPlayer.identifier, item, qty)
+    if turf.kind == 'npc' then addStanding(xPlayer.identifier, HOME.id, 1) end
     return true, ('%d %s%s of %s for $%d. It\'s in your stash.'):format(qty, p.unit, qty == 1 and '' or 's', p.label, total)
 end)
 
@@ -187,15 +272,18 @@ lib.callback.register('gmc_turf:buyGun', function(src, index)
     return true, ('%s. No serial number - don\'t get caught with it.'):format(g.label)
 end)
 
-lib.callback.register('gmc_turf:hire', function(src)
+lib.callback.register('gmc_turf:hire', function(src, n)
     local xPlayer = xp(src)
+    n = math.max(1, math.min(10, math.floor(tonumber(n) or 1)))
     if not xPlayer or not isMine(clubOf(src)) then return false, 'You don\'t run this place.' end
     if not atQuartermaster(src) then return false, 'Talk to the quartermaster.' end
-    if turf.guards >= C.Guards.max then return false, 'The compound has all the guards it can use.' end
-    if not pay(src, xPlayer, C.Guards.hire) then return false, ('A guard costs $%d.'):format(C.Guards.hire) end
-    turf.guards = turf.guards + 1
+    n = math.min(n, C.Guards.max - turf.guards)
+    if n <= 0 then return false, 'The compound has all the members it can hold.' end
+    if not pay(src, xPlayer, C.Guards.hire * n) then return false, ('%d new members cost $%d.'):format(n, C.Guards.hire * n) end
+    turf.guards = turf.guards + n
     save()
-    return true, ('Hired. %d guards on the compound now.'):format(turf.guards)
+    return true, ('%d more members at the compound: %d now%s.'):format(n, turf.guards,
+        turf.guards < C.Guards.need and (' - you need %d to really hold it'):format(C.Guards.need) or '')
 end)
 
 lib.callback.register('gmc_turf:collect', function(src)
@@ -208,6 +296,23 @@ lib.callback.register('gmc_turf:collect', function(src)
     save()
     return true, ('You collect $%d in dirty money.'):format(pot)
 end)
+
+-- gmc_supply: who may run product for the compound, and putting it on the shelf
+exports('SupplyRole', function(src)
+    local club = clubOf(src)
+    if isMine(club) then return 'owner', turf.name end
+    if isDominantMember(club) then return 'member', turf.name end
+    return nil, turf and turf.name
+end)
+exports('AddShelf', function(item, qty)
+    if not PRODUCT[item] then return 0 end
+    local room = (C.MaxStock[item] or 999) - (turf.stock[item] or 0)
+    local add = math.max(0, math.min(room, qty))
+    turf.stock[item] = (turf.stock[item] or 0) + add
+    save()
+    return add
+end)
+exports('Shelf', function() return turf.stock end)
 
 -- ------------------------------------------------------------------ selling
 lib.callback.register('gmc_turf:streetSell', function(src, item)
@@ -251,6 +356,7 @@ lib.callback.register('gmc_turf:clubDeal', function(src, clubId, item)
     addStock(xPlayer.identifier, item, -qty)
     exports.ox_inventory:AddItem(src, 'black_money', total)
     addStanding(xPlayer.identifier, clubId, C.Alliance.dealGain)
+    if isDominantMember(clubOf(src)) then addStanding(xPlayer.identifier, HOME.id, 1) end
     return true, ('%s took %d %s%s of %s: $%d dirty money. They like doing business with you.'):format(c.name, qty, p.unit, qty == 1 and '' or 's', p.label, total)
 end)
 
@@ -260,7 +366,7 @@ lib.callback.register('gmc_turf:propose', function(src, clubId)
     if not xPlayer or not c then return false, 'Huh?' end
     local club = clubOf(src)
     if not club then return false, 'You need a club behind you before anyone allies with you.' end
-    if club.key == 'gentlemen' and clubId == 'gentlemen' then return false, 'That\'s your own club.' end
+    if club.key == clubId then return false, 'That\'s your own club.' end
     local here = partyHere(src)
     if not here or here.id ~= clubId then return false, ('Ask their leader in person - at a %s party.'):format(c.name) end
     local st = standings(xPlayer.identifier)[clubId]
@@ -270,7 +376,117 @@ lib.callback.register('gmc_turf:propose', function(src, clubId)
     end
     MySQL.update.await('UPDATE gmc_turf_standing SET allied = 1 WHERE identifier = ? AND club_id = ?', { xPlayer.identifier, clubId })
     print(('[gmc_turf] %s allied with %s'):format(GetPlayerName(src), c.name))
-    return true, ('%s shakes on it. They ride with %s now - they\'ll help you take and hold the compound.'):format(c.name, club.name)
+    return true, ('%s shakes on it. They ride with %s now - as long as you keep showing up for them.'):format(c.name, club.name)
+end)
+
+-- ------------------------------------------------------------------ invitations (nobody is guaranteed)
+local function offerInvite(src, identifier, clubId, inPerson)
+    local c = clubInfo(clubId)
+    invites[identifier] = { clubId = clubId, name = c.name, leader = c.leader or C.Home.leader, grim = clubId == HOME.id }
+    local inv = invites[identifier]
+    local cfgLeader = ({ rust_devils = 'Mama Jo', iron_saints = 'Rusty', black_vultures = 'Skeeter', steel_pilgrims = 'Deacon', coyote_kings = 'Bishop' })[clubId]
+    inv.leader = cfgLeader or C.Home.leader
+    TriggerClientEvent('gmc_turf:invite', src, { clubId = clubId, name = c.name, leader = inv.leader, grim = inv.grim, inPerson = inPerson })
+    print(('[gmc_turf] %s was invited by %s'):format(GetPlayerName(src), c.name))
+end
+
+local function lookingForClub(src)
+    local okV, vest = pcall(function() return exports.gmc_story:HasVest(src) end)
+    return okV and vest and clubOf(src) == nil
+end
+
+-- gmc_story calls this after you hang out at a party: maybe a club decides it wants you
+exports('Participated', function(src, partyClubId)
+    local xPlayer = xp(src)
+    if not xPlayer or invites[xPlayer.identifier] or not lookingForClub(src) then return end
+    local st = standings(xPlayer.identifier)
+    -- the clubs that know you well enough, weighted by how much you've done with them
+    local pool, total = {}, 0
+    for _, c in ipairs(C.Clubs) do
+        local need = C.Join.minStanding[c.id] or C.Join.minStanding.default
+        local s = st[c.id] and st[c.id].standing or 0
+        if s >= need then pool[#pool + 1] = { id = c.id, w = s, s = s, need = need } total = total + s end
+    end
+    if total <= 0 then return end
+    local roll, pick = math.random() * total, nil
+    for _, p in ipairs(pool) do roll = roll - p.w if roll <= 0 then pick = p break end end
+    pick = pick or pool[#pool]
+    local chance = math.min(C.Join.max, C.Join.base + C.Join.perPoint * (pick.s - pick.need))
+    if math.random() < chance then offerInvite(src, xPlayer.identifier, pick.id, pick.id == partyClubId) end
+end)
+
+-- the Grim Wardens only look at officers of another club
+local function maybeGrimInvite(src)
+    local xPlayer = xp(src)
+    if not xPlayer or invites[xPlayer.identifier] or turf.kind ~= 'npc' then return end
+    local club = clubOf(src)
+    if not club or club.own or club.key == HOME.id or not club.officer then return end
+    local s = standings(xPlayer.identifier)[HOME.id]
+    if not s or s.standing < C.Join.grimStanding then return end
+    if math.random() < C.Join.grimChance then offerInvite(src, xPlayer.identifier, HOME.id, false) end
+end
+
+lib.callback.register('gmc_turf:answerInvite', function(src, yes)
+    local xPlayer = xp(src)
+    local inv = xPlayer and invites[xPlayer.identifier]
+    if not inv then return false, 'Nobody\'s asking.' end
+    invites[xPlayer.identifier] = nil
+    if not yes then
+        addStanding(xPlayer.identifier, inv.clubId, -C.Join.declinePenalty)
+        return true, ('You told %s no. They won\'t forget it, and they might not ask again soon.'):format(inv.name)
+    end
+    local club = clubOf(src)
+    if inv.grim then
+        if not club or not club.officer or club.own then return false, 'Big Abe only takes officers of another club.' end
+        exports.gmc_club:JoinClub(src, HOME.id, C.Join.grimRank)
+        notifyAll(C.Compound.label, ('%s took off the %s patch and rides for the Grim Wardens now.'):format(xPlayer.getName(), club.name), 'warning')
+        return true, 'You\'re a Grim Warden. The compound, the product, the city - you\'re part of it now. Ask the quartermaster about supply runs.'
+    end
+    if club then return false, 'You already ride with a club.' end
+    exports.gmc_club:JoinClub(src, inv.clubId, 0)
+    pcall(function() exports.gmc_club:AddRep(xPlayer.identifier, 5) end)
+    pcall(function() exports.gmc_story:MarkJoined(src) end)
+    return true, ('You\'re a hang-around with %s. Show up, ride with them, and earn your patch.'):format(inv.name)
+end)
+
+-- ------------------------------------------------------------------ sit-downs (the player decides)
+lib.callback.register('gmc_turf:answerSit', function(src, choice)
+    local xPlayer = xp(src)
+    local sit = xPlayer and W.sit[xPlayer.identifier]
+    if not sit then return false, 'There\'s no sit-down on the table.' end
+    W.sit[xPlayer.identifier] = nil
+    local msg
+    if sit.kind == 'own' then
+        -- your own club sat down with the dominant club
+        W.own[xPlayer.identifier] = { stance = choice, lastSit = now().abs }
+        msg = ({ patch = ('Your club patched over to %s\'s side: product at a better price, and they leave you alone.'):format(turf.name),
+                 ally = ('You and %s are allies now.'):format(turf.name),
+                 enemy = ('You walked out on %s. You\'re enemies now - expect them at your door.'):format(turf.name) })[choice]
+        notifyAll(C.Compound.label, ('%s sat down with %s: %s.'):format(sit.name, turf.name, ({ patch = 'they patched over', ally = 'alliance', enemy = 'they\'re enemies now' })[choice]), 'inform')
+    else
+        -- you hold the compound and a big club came to the table
+        local wc = W.clubs[sit.clubId]
+        if not wc then return false, 'They left.' end
+        if choice == 'accept' then
+            if sit.offer == 'patch' then
+                local join = math.floor(wc.members * 0.6)
+                turf.guards = math.min(C.Guards.max, (turf.guards or 0) + join)
+                wc.members, wc.stance = 15, 'patched'
+                save()
+                msg = ('%s patched over: %d of them ride for you at the compound now (%d members).'):format(sit.name, join, turf.guards)
+            else
+                wc.stance = 'ally'
+                msg = ('%s is your ally now. They won\'t raid you, and they\'ll ride with you.'):format(sit.name)
+            end
+        else
+            wc.stance = 'enemy'
+            msg = ('You sent %s away. They\'re your enemies now - and your crew will hit them when it can.'):format(sit.name)
+        end
+        wc.lastSit = now().abs
+        notifyAll(C.Compound.label, ('%s sat down with %s: %s.'):format(sit.name, turf.name, wc.stance == 'enemy' and 'it went bad - they\'re enemies' or (wc.stance == 'patched' and 'they patched over' or 'alliance')), 'inform')
+    end
+    saveWorld()
+    return true, msg
 end)
 
 -- ------------------------------------------------------------------ war
@@ -279,45 +495,54 @@ lib.callback.register('gmc_turf:startWar', function(src)
     if not xPlayer or not turf then return false, 'Not now.' end
     local club = clubOf(src)
     if not club then return false, 'You can\'t take a compound alone. Start a club (the Patch Maker) or get patched into one.' end
-    if isMine(club) then return false, 'It\'s already yours.' end
+    if isDominantMember(club) then return false, 'It\'s already your club\'s.' end
+    if not club.own and not club.officer then return false, ('You\'re a %s. Only an officer can take %s to war.'):format(club.rankLabel or 'member', club.name) end
     if #(pos(src) - C.Compound.gate) > C.Compound.gateRadius + 5.0 then return false, 'Get inside the compound.' end
     if war then return false, 'There\'s already a fight going on here.' end
     if os.time() - lastWarEnd < C.Takeover.cooldownSec then return false, 'They\'re on high alert after the last fight. Give it a few minutes.' end
     local _, allies = coalitionFor(xPlayer.identifier, club.key)
     war = { src = src, kind = 'takeover', started = os.time() }
-    local defenders = turf.kind == 'npc' and C.Takeover.defenders or math.max(3, turf.guards)
-    print(('[gmc_turf] %s (%s) declared war on %s'):format(GetPlayerName(src), club.name, turf.name))
+    print(('[gmc_turf] %s (%s) declared war on %s (%d defenders)'):format(GetPlayerName(src), club.name, turf.name, defenders()))
     notifyAll(C.Compound.label, ('%s is hitting the %s compound!'):format(club.name, turf.name), 'warning')
-    return true, { defenders = defenders, allies = allies, dominant = turf.name }
+    return true, { defenders = defenders(), allies = allies, dominant = turf.name, ownMembers = club.members or 0 }
 end)
 
 local function lose(reason)
     local was = turf.name
+    local keepStock = turf.stock
     turf = npcTurf()
-    save()
+    turf.stock = keepStock
+    for _, wc in pairs(W.clubs) do if wc.stance ~= 'enemy' then wc.stance = 'neutral' end end
+    save() saveWorld()
     notifyAll(C.Compound.label, ('%s lost the compound (%s). %s run the city again.'):format(was, reason, turf.name), 'error')
 end
 
-lib.callback.register('gmc_turf:warResult', function(src, won, guardsLeft)
+lib.callback.register('gmc_turf:warResult', function(src, won, alive)
     if not war or war.src ~= src then return false end
     local w = war
     war, lastWarEnd = nil, os.time()
     local xPlayer = xp(src)
+    alive = math.max(0, math.floor(tonumber(alive) or 0))
     if w.kind == 'takeover' then
-        if not won or os.time() - w.started < 20 then return false end
+        if not won or os.time() - w.started < 20 then
+            if turf.kind == 'npc' then turf.members = math.max(CW.homeMin, (turf.members or 0) - 5) save() end
+            return false
+        end
         local club = clubOf(src)
         if not club or not xPlayer then return false end
         local was = turf.name
         turf = { kind = 'player', owner = xPlayer.identifier, clubKey = club.key, name = club.name,
-            guards = C.Guards.start, pot = 0, lastDay = now().abs }
+            guards = math.min(C.Guards.max, C.Guards.start + math.floor((club.members or 0) / 2)), pot = 0, lastDay = now().abs, stock = turf.stock }
+        -- a new club on top: everybody re-thinks where they stand
+        for id, wc in pairs(W.clubs) do wc.stance = (id == club.key) and 'neutral' or (wc.stance == 'enemy' and 'enemy' or 'neutral') end
         scheduleRaid()
-        save()
+        save() saveWorld()
         notifyAll(C.Compound.label, ('%s took the compound from %s. They run the city now.'):format(club.name, was), 'success')
         print(('[gmc_turf] %s took the compound for %s'):format(GetPlayerName(src), club.name))
         return true
-    else -- raid
+    elseif w.kind == 'raid' then
         if won then
-            turf.guards = math.max(1, math.min(turf.guards, tonumber(guardsLeft) or turf.guards))
+            turf.guards = math.max(1, math.min(turf.guards, alive))
             scheduleRaid()
             save()
             notifyAll(C.Compound.label, ('%s held the compound against the raid.'):format(turf.name), 'success')
@@ -325,6 +550,14 @@ lib.callback.register('gmc_turf:warResult', function(src, won, guardsLeft)
         end
         lose('overrun in a raid')
         return false
+    else -- the dominant club hit a clubhouse you were defending
+        local wc = W.clubs[w.clubId]
+        if wc then
+            wc.members = math.max(5, wc.members - (won and 1 or rnd(CW.attackLoss)))
+            saveWorld()
+        end
+        if won and xPlayer then pcall(function() exports.gmc_club:AddRep(xPlayer.identifier, 15) end) end
+        return won
     end
 end)
 
@@ -332,15 +565,157 @@ AddEventHandler('playerDropped', function()
     if war and war.src == source then war, lastWarEnd = nil, os.time() end
 end)
 
--- ------------------------------------------------------------------ the daily cut and raids
+-- ------------------------------------------------------------------ the city, one game day at a time
+local function playerInClub(clubId)
+    -- online players who ride with this NPC club
+    local out = {}
+    for _, id in ipairs(GetPlayers()) do
+        local s = tonumber(id)
+        local c = clubOf(s)
+        if c and c.key == clubId then out[#out + 1] = { src = s, club = c } end
+    end
+    return out
+end
+
+local function sitDownNpc(id)
+    local wc = W.clubs[id]
+    local c = CLUB[id]
+    local r = math.random()
+    local o = CW.outcomes
+    local offer = r < o.patch and 'patch' or (r < o.patch + o.ally and 'ally' or 'enemy')
+    wc.lastSit = W.lastDay
+    if turf.kind == 'player' then
+        -- you hold the compound: they come to you
+        local owner = srcOf(turf.owner)
+        if offer == 'enemy' then
+            wc.stance = 'enemy'
+            notifyAll(C.Compound.label, ('%s (%d strong) sat down with %s and walked out. They\'re enemies now.'):format(c.name, wc.members, turf.name), 'warning')
+        elseif owner then
+            W.sit[turf.owner] = { kind = 'npc', clubId = id, name = c.name, offer = offer, expires = W.lastDay + 2 }
+            TriggerClientEvent('gmc_turf:sitDown', owner, { name = c.name, members = wc.members, offer = offer, kind = 'npc' })
+        end
+        return
+    end
+    -- the Grim Wardens decide
+    if offer == 'patch' then
+        turf.members = math.min(CW.maxMembers + 20, (turf.members or 0) + math.floor(wc.members * 0.6))
+        wc.members, wc.stance = 15, 'patched'
+    else
+        wc.stance = offer
+    end
+    local what = ({ patch = 'patched over to the Grim Wardens', ally = 'made an alliance with the Grim Wardens', enemy = 'walked out - they\'re enemies of the Grim Wardens now' })[offer]
+    notifyAll(C.Compound.label, ('%s (%d strong) sat down with %s and %s.'):format(c.name, wc.members, turf.name, what), offer == 'enemy' and 'warning' or 'inform')
+    for _, p in ipairs(playerInClub(id)) do
+        notify(p.src, p.club.name, offer == 'enemy' and 'Our club is at war with the Grim Wardens now. They\'ll come for the clubhouse - be there.' or ('Our club %s.'):format(what), offer == 'enemy' and 'error' or 'inform')
+    end
+end
+
+local function attackEnemy(id)
+    local wc = W.clubs[id]
+    local c = CLUB[id]
+    -- if one of their members is at the clubhouse, it's a fight they can join
+    for _, p in ipairs(playerInClub(id)) do
+        if not war and #(pos(p.src) - c.coords) < 300.0 then
+            war = { src = p.src, kind = 'clubhouse', started = os.time(), clubId = id }
+            TriggerClientEvent('gmc_turf:clubAttack', p.src, { clubId = id, name = c.name, coords = c.coords, attackers = math.min(20, 6 + math.floor(wc.members / 6)), by = turf.name })
+            return
+        end
+    end
+    local loss = rnd(CW.attackLoss)
+    wc.members = math.max(5, wc.members - loss)
+    notifyAll(C.Compound.label, ('%s hit the %s clubhouse: %d of their members are out of action.'):format(turf.name, c.name, loss), 'warning')
+end
+
+local function dailyTick(day)
+    -- clubs grow (or don't)
+    for id, wc in pairs(W.clubs) do
+        if id ~= dominantKey() then wc.members = math.min(CW.maxMembers, wc.members + rnd(CW.growth)) end
+    end
+    if turf.kind == 'npc' then
+        turf.members = math.max(CW.homeMin, math.min(CW.homeMembers + 10, (turf.members or 0) + CW.homeRecover))
+        -- the cartel's boats come in... most days
+        if math.random() < C.NpcShipment.chance then
+            for item, r in pairs(C.NpcShipment) do
+                if type(r) == 'table' then turf.stock[item] = math.min(C.MaxStock[item], (turf.stock[item] or 0) + rnd(r)) end
+            end
+        end
+    end
+    -- alliances with you fade if you don't show up
+    MySQL.update.await('UPDATE gmc_turf_standing SET standing = GREATEST(0, standing - ?) WHERE last_day < ? AND standing > 0',
+        { C.Alliance.decay, day - 1 })
+    for _, r in ipairs(MySQL.query.await('SELECT identifier, club_id FROM gmc_turf_standing WHERE allied = 1 AND standing < ?', { C.Alliance.keep }) or {}) do
+        MySQL.update.await('UPDATE gmc_turf_standing SET allied = 0 WHERE identifier = ? AND club_id = ?', { r.identifier, r.club_id })
+        local s = srcOf(r.identifier)
+        local c = clubInfo(r.club_id)
+        if s and c then notify(s, c.name, ('%s dropped your alliance. You stopped coming around - an alliance only lasts as long as you show up.'):format(c.name), 'error') end
+    end
+    -- clubs that stop riding with the dominant club drift away
+    for id, wc in pairs(W.clubs) do
+        if wc.stance == 'ally' and math.random() < CW.allyDrift then
+            wc.stance = 'neutral'
+            notifyAll(C.Compound.label, ('%s and %s have drifted apart - the alliance is over.'):format(CLUB[id].name, turf.name), 'inform')
+        end
+    end
+    -- big clubs get a sit-down with the dominant club
+    for id, wc in pairs(W.clubs) do
+        if id ~= dominantKey() and wc.members >= CW.sitDownAt and wc.stance ~= 'enemy' and wc.stance ~= 'patched'
+            and day - (wc.lastSit or 0) >= CW.sitDownEveryDays and math.random() < CW.sitDownChance then
+            sitDownNpc(id)
+        end
+    end
+    -- clubs players founded: 50+ members gets them a seat at the table too
+    for _, pid in ipairs(GetPlayers()) do
+        local s = tonumber(pid)
+        local x = xp(s)
+        local club = x and clubOf(s)
+        if club and club.own and not isMine(club) and club.members >= CW.sitDownAt and not W.sit[x.identifier] then
+            local o = W.own[x.identifier] or {}
+            if o.stance ~= 'enemy' and day - (o.lastSit or 0) >= CW.sitDownEveryDays and math.random() < CW.sitDownChance then
+                W.sit[x.identifier] = { kind = 'own', name = club.name, offer = 'choose', expires = day + 2 }
+                TriggerClientEvent('gmc_turf:sitDown', s, { name = club.name, members = club.members, kind = 'own', dominant = turf.name })
+            end
+        end
+        maybeGrimInvite(s)
+    end
+    -- unanswered sit-downs: walking away from the table makes enemies
+    for identifier, sit in pairs(W.sit) do
+        if day > sit.expires then
+            W.sit[identifier] = nil
+            if sit.kind == 'own' then W.own[identifier] = { stance = 'enemy', lastSit = day }
+            elseif W.clubs[sit.clubId] then W.clubs[sit.clubId].stance = 'enemy' end
+            local s = srcOf(identifier)
+            if s then notify(s, C.Compound.label, ('Nobody showed up for the sit-down with %s. That\'s an insult - you\'re enemies now.'):format(sit.name), 'error') end
+        end
+    end
+    -- the dominant club hits the clubs that chose to be its enemy
+    for id, wc in pairs(W.clubs) do
+        if wc.stance == 'enemy' and math.random() < CW.attackChance then attackEnemy(id) end
+    end
+    for identifier, o in pairs(W.own) do
+        if o.stance == 'enemy' and math.random() < CW.attackChance then
+            local loss = rnd(CW.attackLoss)
+            local okL, lost = pcall(function() return exports.gmc_myclub:LoseMembers(identifier, loss) end)
+            local s = srcOf(identifier)
+            if s and okL and lost and lost > 0 then
+                notify(s, C.Compound.label, ('%s hit your club last night: %d of your members won\'t ride again.'):format(turf.name, lost), 'error')
+            end
+        end
+    end
+end
+
 CreateThread(function()
+    while not W or not turf do Wait(1000) end
     while true do
         Wait(15000)
+        local t = now()
+        if W and t and t.abs > (W.lastDay or t.abs) then
+            for day = W.lastDay + 1, math.min(t.abs, W.lastDay + 3) do dailyTick(day) end
+            W.lastDay = t.abs
+            save() saveWorld()
+        end
         if turf and turf.kind == 'player' and not war then
-            local t = now()
             local m = absMin(t)
-            local owner = ESX.GetPlayerFromIdentifier(turf.owner)
-            local ownerSrc = owner and owner.source
+            local ownerSrc = srcOf(turf.owner)
             local changed = false
             if t.abs > (turf.lastDay or t.abs) then
                 turf.pot = (turf.pot or 0) + C.DailyCut * (t.abs - turf.lastDay)
@@ -353,26 +728,27 @@ CreateThread(function()
                 changed = true
                 if ownerSrc then
                     local against = coalitionFor(turf.owner, turf.clubKey)
-                    notify(ownerSrc, C.Compound.label, ('Word on the street: %s are riding on your compound in about %d hours. Get there, hire guards, call your allies.')
+                    notify(ownerSrc, C.Compound.label, ('Word on the street: %s are riding on your compound in about %d hours. Get there, recruit members, call your allies.')
                         :format(#against > 0 and table.concat(against, ', ') or 'a crew', C.Raids.warnGameHours), 'error')
                 end
             end
             if m >= turf.nextRaid then
-                local against, allies = coalitionFor(turf.owner, turf.clubKey)
-                local raiders = math.min(C.Raids.maxRaiders, C.Raids.baseRaiders + C.Raids.raidersPerClub * #against)
-                if ownerSrc and #(pos(ownerSrc) - C.Compound.center) < 200.0 then
+                local against, allies, enemies = coalitionFor(turf.owner, turf.clubKey)
+                local raiders = math.min(C.Raids.maxRaiders, C.Raids.baseRaiders + C.Raids.raidersPerClub * #against + C.Raids.enemyBonus * enemies)
+                if #against == 0 then
+                    scheduleRaid()
+                elseif ownerSrc and #(pos(ownerSrc) - C.Compound.center) < 200.0 then
                     war = { src = ownerSrc, kind = 'raid', started = os.time() }
                     TriggerClientEvent('gmc_turf:raid', ownerSrc, { raiders = raiders, guards = turf.guards, allies = allies, against = against })
                     print(('[gmc_turf] raid on %s: %d raiders, owner is there'):format(turf.name, raiders))
                 else
-                    -- the guards and allies fight it out without you
-                    local defense = turf.guards + 2 * #allies
-                    local roll = math.random()
+                    -- the members and allies fight it out without you
+                    local defense = turf.guards + 4 * #allies
                     print(('[gmc_turf] raid on %s while the owner is away: defense %d vs %d raiders'):format(turf.name, defense, raiders))
-                    if roll < defense / (defense + raiders) then
-                        turf.guards = math.max(1, turf.guards - math.random(1, 2))
+                    if math.random() < defense / (defense + raiders) then
+                        turf.guards = math.max(1, turf.guards - math.random(2, 6))
                         scheduleRaid()
-                        if ownerSrc then notify(ownerSrc, C.Compound.label, ('Your guards held the compound against a raid while you were away. %d guards left - hire more.'):format(turf.guards), 'success') end
+                        if ownerSrc then notify(ownerSrc, C.Compound.label, ('Your members held the compound against a raid while you were away. %d left - recruit more.'):format(turf.guards), 'success') end
                     else
                         lose('raided while the president was away')
                     end
@@ -384,10 +760,20 @@ CreateThread(function()
     end
 end)
 
--- server console only (testing): gmcturf raid | reset
+-- server console only (testing): gmcturf raid | reset | day | invite <club> | grim | sit <club>
 RegisterCommand('gmcturf', function(src, args)
     if src ~= 0 then return end
-    if args[1] == 'raid' and turf.kind == 'player' then turf.nextRaid = absMin(now()) turf.warned = true print('[gmc_turf] raid now')
-    elseif args[1] == 'reset' then turf = npcTurf() save() print('[gmc_turf] reset to ' .. turf.name)
-    else print(('[gmc_turf] %s'):format(json.encode(turf))) end
+    local a = args[1]
+    if a == 'raid' and turf.kind == 'player' then turf.nextRaid = absMin(now()) turf.warned = true print('[gmc_turf] raid now')
+    elseif a == 'reset' then turf = npcTurf() W = newWorld(now().abs) save() saveWorld() print('[gmc_turf] reset to ' .. turf.name)
+    elseif a == 'day' then dailyTick(W.lastDay) saveWorld() save() print('[gmc_turf] ran one day: ' .. json.encode(W.clubs))
+    elseif (a == 'invite' or a == 'grim') then
+        for _, id in ipairs(GetPlayers()) do
+            local s = tonumber(id)
+            local x = xp(s)
+            if x then invites[x.identifier] = nil offerInvite(s, x.identifier, a == 'grim' and HOME.id or (args[2] or 'steel_pilgrims'), false) end
+        end
+    elseif a == 'sit' and W.clubs[args[2] or ''] then W.clubs[args[2]].members = 55 sitDownNpc(args[2]) saveWorld() print('[gmc_turf] sit-down: ' .. json.encode(W.clubs[args[2]]))
+    elseif a == 'attack' and W.clubs[args[2] or ''] then W.clubs[args[2]].stance = 'enemy' attackEnemy(args[2]) saveWorld()
+    else print(('[gmc_turf] %s | world %s'):format(json.encode(turf), json.encode(W))) end
 end, true)

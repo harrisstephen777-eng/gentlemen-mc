@@ -5,6 +5,7 @@ Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
 -- Whoever holds the compound is the dominant club: every drug and every
 -- untraceable gun in the city comes through them.
 Config.Home = { id = 'grim_wardens', name = 'Grim Wardens MC', leader = 'Big Abe' }
+-- The Grim Wardens only patch in officers (Road Captain and up) of another club.
 
 -- The other clubs (same ids as gmc_story). They party at their clubhouse on
 -- their night (and every holiday) - that's where you do business with them.
@@ -12,7 +13,7 @@ Config.Clubs = {
     { id = 'rust_devils',    name = 'Rust Devils MC',    coords = vector3(722.0, -1072.0, 22.2),  night = 2 },
     { id = 'iron_saints',    name = 'Iron Saints MC',    coords = vector3(127.9, -1298.5, 29.2),  night = 4 },
     { id = 'black_vultures', name = 'Black Vultures MC', coords = vector3(-1200.0, -1570.0, 4.6), night = 5 },
-    { id = 'gentlemen',      name = 'Gentlemen MC',      coords = vector3(982.0, -103.5, 74.8),   night = 6 },
+    { id = 'steel_pilgrims', name = 'Steel Pilgrims MC', coords = vector3(982.0, -103.5, 74.8),   night = 6 },
     { id = 'coyote_kings',   name = 'Coyote Kings MC',   coords = vector3(-1388.0, -586.0, 30.2), night = 0 },
 }
 
@@ -60,17 +61,50 @@ Config.CarryGuns = {
 }
 
 -- Taking the compound: kill every defender, then hold the flag.
-Config.Takeover = { defenders = 8, holdSeconds = 30, timeLimit = 720, cooldownSec = 600, alliesPerClub = 2 }
+-- The dominant club keeps 50+ members at the compound. Fights come in waves:
+-- at most maxAlive of them are on their feet at once, the rest come running.
+Config.Takeover = { holdSeconds = 30, timeLimit = 1800, cooldownSec = 600, alliesPerClub = 3, maxAlive = 14, maxFriends = 10 }
+Config.IdleMembers = 20             -- members you see hanging around the compound
 
 -- Holding it: the clubs that aren't your allies gang up and raid you.
 Config.Raids = {
     everyGameHours = { 36, 60 },  -- between raids (a game day = 48 real minutes)
     warnGameHours = 3,            -- heads-up before they ride
-    baseRaiders = 2, raidersPerClub = 2, maxRaiders = 12,
+    baseRaiders = 6, raidersPerClub = 6, enemyBonus = 6, maxRaiders = 45,
 }
-Config.Guards = { start = 4, max = 10, hire = 2500 }
+-- Your members at the compound once you hold it (the old crew scatters).
+Config.Guards = { start = 20, need = 50, max = 70, hire = 1000 }
 Config.DailyCut = 1500              -- dirty money the compound earns you each game day
 
 -- Alliances: get to know a club (go to their parties, do business), then ask
 -- their leader at a party.
-Config.Alliance = { need = 30, startGentlemen = 20, partyGain = 5, dealGain = 3 }
+-- Standing fades if you stop showing up: -decay a game day after a day with
+-- no parties or business with them. An ally below 'keep' drops the alliance.
+Config.Alliance = { need = 30, keep = 20, decay = 2, partyGain = 5, dealGain = 3 }
+
+-- Getting into a club: nobody is guaranteed. After each party you attend, the
+-- club you've done the most with may decide to invite you (random, weighted by
+-- standing). Picky clubs need more.
+Config.Join = {
+    minStanding = { default = 15, iron_saints = 30, coyote_kings = 35 },
+    base = 0.06, perPoint = 0.012, max = 0.5,
+    declinePenalty = 5,
+    grimStanding = 25, grimChance = 0.25, grimRank = 2, -- the dominant club: officers of another club only
+}
+
+-- The city's clubs as a whole (saved): members, and where they stand with the dominant club.
+Config.World = {
+    startMembers = { 26, 46 }, growth = { 0, 2 }, maxMembers = 80,
+    homeMembers = 60, homeMin = 50, homeRecover = 3,        -- the dominant club keeps 50+ at the compound
+    sitDownAt = 50, sitDownChance = 0.35, sitDownEveryDays = 4,
+    outcomes = { patch = 0.30, ally = 0.35, enemy = 0.35 }, -- a sit-down: patch over (join), alliance, or enemies
+    attackChance = 0.30, attackLoss = { 3, 8 },             -- the dominant club hits its enemies
+    allyDrift = 0.08,                                       -- clubs that stop riding together drift apart
+}
+
+-- What the compound has on the shelf. Product comes from a cartel in another
+-- city and has to be picked up (gmc_supply). While an NPC club runs the
+-- compound, shipments just show up - or don't (shortages happen).
+Config.StartStock = { weed = 150, meth = 90, coke = 60, pistol = 10, smg = 5 }
+Config.MaxStock = { weed = 400, meth = 250, coke = 200, pistol = 30, smg = 15 }
+Config.NpcShipment = { chance = 0.7, weed = { 40, 120 }, meth = { 20, 70 }, coke = { 15, 50 }, pistol = { 2, 8 }, smg = { 1, 4 } }

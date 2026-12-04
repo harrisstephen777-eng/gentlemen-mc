@@ -27,7 +27,7 @@ local function charge(xPlayer, amount, why)
 end
 
 local function clubhouseFor(xPlayer)
-    local okC, ch = pcall(function() return exports.gmc_club:GetClubhouse() end)
+    local okC, ch = pcall(function() return exports.gmc_club:GetClubhouse(xPlayer.identifier) end)
     local okM, m = pcall(function() return exports.gmc_club:GetMember(xPlayer.identifier) end)
     if okC and okM and ch and m and m.rank >= Config.ClubhouseGarageMinRank then
         return vector3(ch.x, ch.y, ch.z)

@@ -4,7 +4,7 @@ local clubhouse = nil
 local blip = nil
 
 local function notify(text, kind)
-    lib.notify({ title = Config.ClubName, description = text, type = kind or 'inform' })
+    lib.notify({ title = me and me.clubName or 'Club', description = text, type = kind or 'inform' })
 end
 
 local function refreshBlip()
@@ -19,7 +19,7 @@ local function refreshBlip()
         SetBlipScale(blip, Config.Blip.scale)
         SetBlipAsShortRange(blip, true)
         BeginTextCommandSetBlipName('STRING')
-        AddTextComponentSubstringPlayerName(Config.ClubName .. ' Clubhouse')
+        AddTextComponentSubstringPlayerName(me.clubName .. ' Clubhouse (yours)')
         EndTextCommandSetBlipName(blip)
     end
 end
@@ -105,7 +105,7 @@ openRoster = function()
             onSelect = canManage and function() manageMember(member, data.actorRank) end or nil,
         }
     end
-    lib.registerContext({ id = 'gmc_roster', title = Config.ClubName .. ' Roster', menu = 'gmc_main', options = options })
+    lib.registerContext({ id = 'gmc_roster', title = (me and me.clubName or 'Club') .. ' Roster', menu = 'gmc_main', options = options })
     lib.showContext('gmc_roster')
 end
 
@@ -126,7 +126,7 @@ local function openClubMenu()
         {
             title = me.rankLabel,
             description = ('%d rep%s'):format(me.rep,
-                me.rank < Config.PatchedRank and (' · patch at %d'):format(Config.PatchRepRequired) or ''),
+                me.nextRep and (' - %s at %d rep (%s promotes you)'):format(me.nextLabel, me.nextRep, me.leader) or ''),
             icon = me.rank >= Config.PatchedRank and 'shield' or 'user',
             readOnly = true,
         },
@@ -141,17 +141,15 @@ local function openClubMenu()
             description = (me.rank < Config.StashMinRank) and 'Patched members only' or 'Shared club storage',
             icon = 'box-archive',
             disabled = me.rank < Config.StashMinRank,
-            onSelect = function() exports.ox_inventory:openInventory('stash', Config.Stash.id) end,
+            onSelect = function() exports.ox_inventory:openInventory('stash', me.stash) end,
         }
-    elseif not clubhouse then
-        options[#options + 1] = { title = 'No clubhouse yet', description = 'An admin sets it with /gmcsetclubhouse', icon = 'house', readOnly = true }
     end
-    lib.registerContext({ id = 'gmc_main', title = Config.ClubName, options = options })
+    lib.registerContext({ id = 'gmc_main', title = me.clubName, options = options })
     lib.showContext('gmc_main')
 end
 
 RegisterCommand('club', openClubMenu, false)
-TriggerEvent('chat:addSuggestion', '/club', 'Open the ' .. Config.ClubName .. ' menu')
+TriggerEvent('chat:addSuggestion', '/club', 'Open your club menu')
 
 -- Clubhouse marker and [E] prompt for members.
 CreateThread(function()
@@ -188,3 +186,4 @@ end)
 
 -- For the main menu: only show the club menu to members.
 exports('IsMember', function() return me ~= nil and me ~= false end)
+exports('Me', function() return me end)
