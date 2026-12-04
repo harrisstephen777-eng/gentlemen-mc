@@ -141,7 +141,7 @@ CreateThread(function()
             if nowIn then
                 local st = gangState(nowIn.id)
                 local stance = st and st.stance or 'neutral'
-                local line = ({ ally = 'They ride with your club - you\'re safe here.', enemy = 'They\'re at war with your club. Watch yourself.',
+                local line = st and st.member and 'This is your set. Welcome home.' or ({ ally = 'They ride with your club - you\'re safe here.', enemy = 'They\'re at war with your club. Watch yourself.',
                     neutral = 'Keep your business polite.' })[stance]
                 say(('%s turf. %s'):format(nowIn.name, line), stance == 'enemy' and 'error' or (stance == 'ally' and 'success' or 'inform'), nowIn.hood)
             end
@@ -204,23 +204,221 @@ CreateThread(function()
     end
 end)
 
+-- ------------------------------------------------------------------ a gang asks you in
+local function answerRecruit()
+    refresh()
+    if not S or not S.offer then return end
+    local g = GANG[S.offer]
+    local warn = S.offerWarn and ('%s doesn\'t ride with them - your club will want a word.'):format(S.offerWarn) or 'You can wear a patch and their colors as long as your club and they are allies.'
+    local pick = GMC.choose(('%s wants you in the %s'):format(g.boss, g.name), {
+        { label = 'Claim the set', value = 'yes', description = warn },
+        { label = 'Turn them down', value = 'no', description = 'They\'ll take it personally, a little.' },
+        { label = 'Think about it', value = nil, description = 'Answer later from Phone > Gangs.' },
+    })
+    if not pick then return end
+    local ok, msg = lib.callback.await('gmc_gangs:answerRecruit', false, pick == 'yes')
+    say(msg, ok and (pick == 'yes' and 'success' or 'inform') or 'error', g.name)
+    refresh()
+end
+
+RegisterNetEvent('gmc_gangs:recruit', function(gid)
+    local g = GANG[gid]
+    if not g then return end
+    PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
+    say(('%s: "You been looking out for us. The %s could use somebody like you." Phone > Gangs to answer.'):format(g.boss, g.name), 'success', g.name)
+    refresh()
+end)
+
+-- ------------------------------------------------------------------ bikers (sit-downs and hit crews)
+local _, CLUBREL = AddRelationshipGroup('GMC_GANGS_CLUB')
+local meeting = nil          -- { peds = {}, leader }
+local meetBlip = nil
+
+local function biker(at, heading)
+    local list = C.Meeting.bikers
+    local m = list[math.random(#list)]
+    if not GMC.loadModel(m) then return nil end
+    local ped = CreatePed(4, m, at.x, at.y, at.z, heading or 0.0, false, true)
+    SetModelAsNoLongerNeeded(m)
+    SetPedRelationshipGroupHash(ped, CLUBREL)
+    SetPedAccuracy(ped, 35)
+    SetPedCombatAttributes(ped, 46, true)
+    SetPedDropsWeaponsWhenDead(ped, false)
+    return ped
+end
+
+local function attack(peds)
+    SetRelationshipBetweenGroups(5, CLUBREL, `PLAYER`)
+    SetRelationshipBetweenGroups(5, `PLAYER`, CLUBREL)
+    for i, p in ipairs(peds) do
+        if DoesEntityExist(p) then
+            SetEntityInvincible(p, false)
+            SetBlockingOfNonTemporaryEvents(p, false)
+            GiveWeaponToPed(p, i % 3 == 0 and `WEAPON_SAWNOFFSHOTGUN` or (i % 2 == 0 and `WEAPON_MICROSMG` or `WEAPON_PISTOL`), 250, false, true)
+            ClearPedTasksImmediately(p)
+            TaskCombatPed(p, PlayerPedId(), 0, 16)
+        end
+    end
+end
+
+local function clearMeeting()
+    if not meeting then return end
+    for _, p in ipairs(meeting.peds) do if DoesEntityExist(p) then DeleteEntity(p) end end
+    meeting = nil
+end
+
+local function releaseLater(peds)
+    CreateThread(function()
+        Wait(240000)
+        for _, p in ipairs(peds) do if DoesEntityExist(p) then SetPedAsNoLongerNeeded(p) end end
+    end)
+end
+
+local function buildMeeting(sm)
+    local at = vector3(sm.at.x, sm.at.y, sm.at.z)
+    meeting = { peds = {} }
+    SetRelationshipBetweenGroups(3, CLUBREL, `PLAYER`)
+    SetRelationshipBetweenGroups(3, `PLAYER`, CLUBREL)
+    local spot = walkable(at, 4) or at
+    meeting.leader = biker(spot, 0.0)
+    if meeting.leader then
+        SetBlockingOfNonTemporaryEvents(meeting.leader, true)
+        SetEntityInvincible(meeting.leader, true)
+        TaskStartScenarioInPlace(meeting.leader, 'WORLD_HUMAN_SMOKING', 0, true)
+        meeting.peds[#meeting.peds + 1] = meeting.leader
+        meeting.at = GetEntityCoords(meeting.leader)
+    end
+    for i = 1, 5 do
+        local p = walkable(at, 10)
+        local ped = p and biker(p, math.random(0, 359) + 0.0)
+        if ped then
+            SetBlockingOfNonTemporaryEvents(ped, true)
+            TaskStartScenarioInPlace(ped, i % 2 == 0 and 'WORLD_HUMAN_GUARD_STAND' or 'WORLD_HUMAN_DRINKING', 0, true)
+            meeting.peds[#meeting.peds + 1] = ped
+        end
+    end
+end
+
+local function sitDown()
+    local sm = S and S.summons
+    if not sm then return end
+    local g = GANG[sm.gang]
+    local pick = GMC.choose(('%s - %s'):format(sm.leader, sm.clubName), {
+        { label = ('Burn your %s colors'):format(g.name), value = 'gang', description = 'Stay in the club. The gang won\'t like it.' },
+        { label = 'Turn in your patch', value = 'club', description = ('Ride with the %s. You become an enemy of %s. %s'):format(g.name, sm.clubName, sm.mood) },
+        { label = 'Not yet', value = nil, description = ('You have %d hours.'):format(sm.hoursLeft) },
+    })
+    if not pick then return end
+    local r = lib.callback.await('gmc_gangs:meeting', false, pick)
+    if not r then say('Get to the clubhouse.', 'error') return end
+    say(r.text, r.kill and 'error' or (pick == 'gang' and 'success' or 'warning'), sm.clubName)
+    if meetBlip then RemoveBlip(meetBlip) meetBlip = nil end
+    local peds = meeting and meeting.peds or {}
+    meeting = nil
+    if r.kill then
+        -- more of them walk in from outside
+        local here = GetEntityCoords(PlayerPedId())
+        for _ = #peds + 1, r.crew do
+            local p = walkable(here, 14)
+            local ped = p and biker(p, 0.0)
+            if ped then peds[#peds + 1] = ped end
+        end
+        Wait(1500)
+        attack(peds)
+        say('Fight your way out!', 'error', sm.clubName)
+    end
+    releaseLater(peds)
+    refresh()
+end
+
+-- a crew from a club you walked away from comes for you
+RegisterNetEvent('gmc_gangs:hit', function(clubName, n)
+    local ped = PlayerPedId()
+    local here = GetEntityCoords(ped)
+    local fwd = GetEntityForwardVector(ped)
+    local peds = {}
+    for i = 1, n or 3 do
+        local base = vector3(here.x - fwd.x * 45.0 + math.random(-8, 8), here.y - fwd.y * 45.0 + math.random(-8, 8), here.z)
+        local p = walkable(base, 6)
+        local b = p and biker(p, 0.0)
+        if b then peds[#peds + 1] = b end
+    end
+    PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
+    say(('A text from an unknown number: "%s says hi." Watch your back.'):format(clubName), 'error', clubName)
+    Wait(3000)
+    attack(peds)
+    releaseLater(peds)
+end)
+
+CreateThread(function()
+    local shown = nil
+    while true do
+        local sleep = 1000
+        local sm = S and S.summons
+        local prompt = nil
+        if sm then
+            local at = vector3(sm.at.x, sm.at.y, sm.at.z)
+            if not meetBlip then
+                meetBlip = AddBlipForCoord(at.x, at.y, at.z)
+                SetBlipSprite(meetBlip, 348) SetBlipColour(meetBlip, 1) SetBlipScale(meetBlip, 1.0)
+                BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('Sit-down: ' .. sm.clubName) EndTextCommandSetBlipName(meetBlip)
+            end
+            local d = #(GetEntityCoords(PlayerPedId()) - at)
+            if d < 80.0 and not meeting then buildMeeting(sm) end
+            if meeting and meeting.at then
+                sleep = 0
+                if #(GetEntityCoords(PlayerPedId()) - meeting.at) < 2.5 and not IsPedInAnyVehicle(PlayerPedId(), false) then
+                    prompt = ('[E] Sit down with %s'):format(sm.leader)
+                end
+            end
+            if d > 160.0 and meeting then clearMeeting() end
+        else
+            if meetBlip then RemoveBlip(meetBlip) meetBlip = nil end
+            if meeting then clearMeeting() end
+        end
+        if prompt then
+            if shown ~= prompt then GMC.prompt(prompt) shown = prompt end
+            if IsControlJustReleased(0, C.ActionKey) then GMC.prompt(nil) shown = nil sitDown() end
+        elseif shown then GMC.prompt(nil) shown = nil end
+        Wait(sleep)
+    end
+end)
+
 -- ------------------------------------------------------------------ phone "Gangs" app
 exports('PhoneRows', function()
     refresh()
     if not S then return { { label = 'No signal', info = 'Try again in a moment.' } } end
     local rows = {}
-    if not S.club then
+    if S.summons then
+        local sm = S.summons
+        rows[#rows + 1] = { label = ('! Sit-down with %s'):format(sm.leader), id = 'summons',
+            info = ('%s wants you at the clubhouse about the %s - %dh left. %s'):format(sm.clubName, GANG[sm.gang].name, sm.hoursLeft, sm.mood) }
+    end
+    if S.offer then
+        rows[#rows + 1] = { label = ('! The %s want you in'):format(GANG[S.offer].name), id = 'offer', info = 'Select to answer.' }
+    end
+    if S.myGang then
+        rows[#rows + 1] = { label = ('Your set: %s'):format(GANG[S.myGang].name), id = 'leave', info = 'Select to leave the gang.' }
+    end
+    for _, name in ipairs(S.marked or {}) do
+        rows[#rows + 1] = { label = ('Wanted dead by %s'):format(name), info = 'You walked away from them. They send people.', dim = true }
+    end
+    if not S.club and not S.myGang then
         rows[#rows + 1] = { label = 'Gangs buy from clubs', info = 'They won\'t deal with you until you ride with a club.' }
     end
     for _, r in ipairs(S.requests) do
         local g = GANG[r.gang]
-        rows[#rows + 1] = { label = ('! %s: %d %s'):format(g.name, r.qty, r.label), id = 'req:' .. r.gang,
+        rows[#rows + 1] = { label = ('! %s%s: %d %s'):format(r.rush and 'RUSH ' or '', g.name, r.qty, r.label), id = 'req:' .. r.gang,
             info = ('$%d - %dh left - you have %d - see %s'):format(r.pay, r.hoursLeft, r.have, g.boss) }
     end
     for _, st in ipairs(S.gangs) do
         local g = GANG[st.id]
-        local mine = S.club and (({ ally = 'ALLY of your club', enemy = 'ENEMY of your club' })[st.stance] or ('Loyalty %d'):format(st.mine)) or g.hood
-        local side = st.closest and (' - rides with ' .. st.closest) or ''
+        local mine
+        if st.member then mine = 'YOUR SET'
+        elseif S.club then mine = ({ ally = 'ALLY of your club', enemy = 'ENEMY of your club' })[st.stance] or ('Club loyalty %d'):format(st.mine)
+        else mine = g.hood end
+        local side = (' - your standing %d'):format(st.rep)
+        if st.closest then side = side .. ' - rides with ' .. st.closest end
         if st.enemyOf then side = side .. ' - hates ' .. st.enemyOf end
         rows[#rows + 1] = { label = ('%s (%s)'):format(g.name, g.hood), id = 'gang:' .. g.id, dim = st.stance == 'enemy', info = mine .. side }
     end
@@ -229,6 +427,17 @@ exports('PhoneRows', function()
 end)
 
 exports('PhoneSelect', function(id)
+    if id == 'offer' then answerRecruit() return end
+    if id == 'summons' and S and S.summons then
+        SetNewWaypoint(S.summons.at.x, S.summons.at.y)
+        say('Route set to the clubhouse. Come alone.', 'warning', S.summons.clubName)
+        return
+    end
+    if id == 'leave' then
+        local yes = GMC.choose('Leave your gang?', { { label = 'Yes, I\'m done', value = true, description = 'They won\'t forget it.' }, { label = 'No', value = false } })
+        if yes then local ok, msg = lib.callback.await('gmc_gangs:leaveGang', false) say(msg, ok and 'warning' or 'error') refresh() end
+        return
+    end
     local gid = id:match('^req:(.+)$') or id:match('^gang:(.+)$')
     local g = gid and GANG[gid]
     if not g then return end
@@ -239,4 +448,6 @@ end)
 AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     for id in pairs(hoods) do clearHood(id) end
+    clearMeeting()
+    if meetBlip then RemoveBlip(meetBlip) end
 end)

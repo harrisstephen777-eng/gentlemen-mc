@@ -1,10 +1,15 @@
 local ESX = exports['es_extended']:getSharedObject()
 local C = Config
-local L, R = C.Loyalty, C.Requests
+local L, R, RC, MT = C.Loyalty, C.Requests, C.Recruit, C.Meeting
 
 -- saved in gmc_settings 'gangs':
---   loyalty[gangId][clubKey] = -100..100   (clubKey: a club id, or own:<identifier> for a club you founded)
---   requests[identifier] = { { id, gang, item, qty, deadline (abs minutes), club } }
+--   loyalty[gangId][clubKey] = -100..100   (a gang's loyalty to a club)
+--   requests[identifier] = { { id, gang, item, qty, deadline, club, clubName, rush } }
+--   rep[identifier][gangId]  = your own standing with a gang
+--   members[identifier] = { gang, since }      -- the gang you're in
+--   offers[identifier] = gangId                -- a gang asked you in, waiting for your answer
+--   summons[identifier] = { club, clubName, leader, gang, at, deadline }  -- your club wants a word
+--   marked[identifier][clubId] = true          -- a club you walked away from: they want you dead
 --   news = { latest happenings, newest first }
 local G = nil
 local GANG = {}
@@ -16,7 +21,7 @@ local function now() return exports.gmc_time:GetTime() end
 local function absMin(t) return t.abs * 1440 + t.hour * 60 + t.minute end
 local function xp(src) return ESX.GetPlayerFromId(src) end
 local function notify(src, title, text, kind)
-    TriggerClientEvent('gmc_basics:notify', src, { title = title, description = text, type = kind or 'inform', duration = 12000 })
+    TriggerClientEvent('gmc_basics:notify', src, { title = title, description = text, type = kind or 'inform', duration = 14000 })
 end
 local function save()
     MySQL.update('REPLACE INTO gmc_settings (setting_key, setting_value) VALUES (?, ?)', { 'gangs', json.encode(G) })
@@ -24,15 +29,28 @@ end
 local function clubOf(src) local ok, c = pcall(function() return exports.gmc_turf:ClubOf(src) end) return ok and c or nil end
 local function clubNames() local ok, n = pcall(function() return exports.gmc_turf:ClubNames() end) return ok and n or {} end
 local function product(item) local ok, p = pcall(function() return exports.gmc_turf:ProductInfo(item) end) return ok and p or nil end
+local function isOwn(key) return key and key:sub(1, 4) == 'own:' end
+local function violence(clubKey) return C.Violence[clubKey] or 0.3 end
+local function violenceText(v)
+    if v >= 0.7 then return 'They don\'t let people walk away.' end
+    if v >= 0.45 then return 'They have a temper.' end
+    return 'They mostly settle things with words.'
+end
 
-local function loyalty(gangId, clubKey) return (G.loyalty[gangId] or {})[clubKey] or 0 end
+local function loyalty(gangId, clubKey) return clubKey and (G.loyalty[gangId] or {})[clubKey] or 0 end
 local function stanceOf(n) return n >= L.ally and 'ally' or (n <= L.enemy and 'enemy' or 'neutral') end
+local function rep(identifier, gangId) return (G.rep[identifier] or {})[gangId] or 0 end
+local function addRep(identifier, gangId, n)
+    G.rep[identifier] = G.rep[identifier] or {}
+    G.rep[identifier][gangId] = math.max(-100, math.min(100, rep(identifier, gangId) + n))
+end
 local function news(text)
     table.insert(G.news, 1, text)
     while #G.news > 12 do table.remove(G.news) end
 end
 
 local function addLoyalty(gangId, clubKey, n, clubName)
+    if not clubKey then return end
     G.loyalty[gangId] = G.loyalty[gangId] or {}
     local before = loyalty(gangId, clubKey)
     local after = math.max(-100, math.min(100, before + n))
@@ -51,68 +69,98 @@ MySQL.ready(function()
     G = saved and json.decode(saved) or nil
     if not G then
         -- every gang starts out with a history: one club it trusts, one it hates
-        G = { loyalty = {}, requests = {}, news = {}, lastDay = now().abs }
+        G = { loyalty = {}, lastDay = now().abs }
         for _, g in ipairs(C.Gangs) do
             G.loyalty[g.id] = {}
             for _, c in ipairs(NPC_CLUBS) do G.loyalty[g.id][c] = math.random(-20, 35) end
             G.loyalty[g.id][NPC_CLUBS[math.random(#NPC_CLUBS)]] = math.random(60, 80)
             G.loyalty[g.id][NPC_CLUBS[math.random(#NPC_CLUBS)]] = math.random(-60, -35)
         end
-        save()
     end
-    G.news, G.requests = G.news or {}, G.requests or {}
+    for _, k in ipairs({ 'requests', 'news', 'rep', 'members', 'offers', 'summons', 'marked' }) do G[k] = G[k] or {} end
+    save()
     print(('[gmc_gangs] ready: %d gangs'):format(#C.Gangs))
 end)
 
--- ------------------------------------------------------------------ requests
+-- ------------------------------------------------------------------ orders
 local function newRequest(identifier, gangId, club)
     local g = GANG[gangId]
     local item = math.random() < 0.65 and g.likes[math.random(#g.likes)] or ITEMS[math.random(#ITEMS)]
     local gun = item == 'pistol' or item == 'smg'
     local qty = gun and math.random(R.gunQty[1], R.gunQty[2]) or math.random(R.drugQty[1], R.drugQty[2])
+    local hours = math.random(R.deadlineHours[1], R.deadlineHours[2])
     local list = G.requests[identifier] or {}
-    local req = { id = math.random(100000, 999999), gang = gangId, item = item, qty = qty, deadline = absMin(now()) + R.deadlineHours * 60, club = club.key, clubName = club.name }
+    local req = { id = math.random(100000, 999999), gang = gangId, item = item, qty = qty, hours = hours,
+        deadline = absMin(now()) + hours * 60, rush = hours <= R.rushHours,
+        club = club and club.key or nil, clubName = club and club.name or nil }
     list[#list + 1] = req
     G.requests[identifier] = list
     return req
 end
 
-local function payFor(req)
+local function payFor(req, identifier)
     local p = product(req.item)
     if not p then return 0 end
-    local bonus = 1 + math.max(0, loyalty(req.gang, req.club)) * R.loyaltyBonus
-    return math.floor(p.mc * R.premium * bonus) * req.qty
+    local trust = math.max(loyalty(req.gang, req.club), rep(identifier, req.gang))
+    local mult = R.premium * (1 + math.max(0, trust) * R.loyaltyBonus)
+    if req.rush then mult = mult * (1 + R.rushBonus) end
+    local m = G.members[identifier]
+    if m and m.gang == req.gang then mult = mult * (1 + R.memberBonus) end
+    return math.floor(p.mc * mult) * req.qty
+end
+
+local function sendRequest(src, identifier, g, club)
+    local req = newRequest(identifier, g.id, club)
+    local p = product(req.item)
+    local from = club and club.name or 'you'
+    notify(src, g.name, ('%s%s from the %s wants %d %s%s of %s from %s within %d hours. Pays $%d. Phone > Gangs.')
+        :format(req.rush and 'RUSH: ' or '', g.boss, g.name, req.qty, p.unit, req.qty == 1 and '' or 's', p.label, from, req.hours, payFor(req, identifier)),
+        req.rush and 'warning' or 'inform')
+    return req
 end
 
 local function viewFor(src)
     local x = xp(src)
     if not x then return false end
+    local id = x.identifier
     local club = clubOf(src)
     local names = clubNames()
     local t = now()
+    local myGang = G.members[id] and G.members[id].gang
     local gangs = {}
     for _, g in ipairs(C.Gangs) do
         local mine = club and loyalty(g.id, club.key) or 0
-        -- the club they're closest to, and their worst enemy
         local best, bestN, worst, worstN = nil, -999, nil, 999
         for key, n in pairs(G.loyalty[g.id] or {}) do
             if n > bestN then best, bestN = key, n end
             if n < worstN then worst, worstN = key, n end
         end
+        local stance = club and stanceOf(mine) or 'neutral'
+        if myGang == g.id then stance = 'ally' end
         gangs[#gangs + 1] = {
-            id = g.id, mine = mine, stance = club and stanceOf(mine) or 'neutral',
+            id = g.id, mine = mine, stance = stance, member = myGang == g.id, rep = rep(id, g.id),
             closest = best and bestN >= L.ally and (names[best] or 'a club') or nil,
             enemyOf = worst and worstN <= L.enemy and (names[worst] or 'a club') or nil,
         }
     end
     local reqs = {}
-    for _, r in ipairs(G.requests[x.identifier] or {}) do
+    for _, r in ipairs(G.requests[id] or {}) do
         local p = product(r.item)
         reqs[#reqs + 1] = { id = r.id, gang = r.gang, item = r.item, label = p and p.label or r.item, unit = p and p.unit or 'unit',
-            qty = r.qty, hoursLeft = math.max(0, math.floor((r.deadline - absMin(t)) / 60)), pay = payFor(r),
-            have = exports.gmc_turf:StashCount(x.identifier, r.item) }
+            qty = r.qty, hoursLeft = math.max(0, math.floor((r.deadline - absMin(t)) / 60)), pay = payFor(r, id), rush = r.rush,
+            have = exports.gmc_turf:StashCount(id, r.item) }
     end
-    return { club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news }
+    local sm = G.summons[id]
+    local summons = sm and { clubName = sm.clubName, leader = sm.leader, gang = sm.gang, at = sm.at,
+        hoursLeft = math.max(0, math.floor((sm.deadline - absMin(t)) / 60)), mood = violenceText(violence(sm.club)) } or nil
+    local marked = {}
+    for key in pairs(G.marked[id] or {}) do marked[#marked + 1] = names[key] or key end
+    local clubWarn = nil
+    if G.offers[id] and club and not isOwn(club.key) and stanceOf(loyalty(G.offers[id], club.key)) ~= 'ally' then
+        clubWarn = club.name
+    end
+    return { club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news, myGang = myGang or false,
+        offer = G.offers[id] or false, offerWarn = clubWarn, summons = summons, marked = marked }
 end
 
 lib.callback.register('gmc_gangs:state', function(src) return viewFor(src) end)
@@ -129,10 +177,11 @@ lib.callback.register('gmc_gangs:deliver', function(src, reqId)
     if not exports.gmc_turf:TakeStash(x.identifier, req.item, req.qty) then
         return false, ('You need %d in your stash. Buy product at the compound.'):format(req.qty)
     end
-    local pay = payFor(req)
+    local pay = payFor(req, x.identifier)
     table.remove(list, idx)
     exports.ox_inventory:AddItem(src, 'black_money', pay)
     local changed = addLoyalty(req.gang, req.club, L.delivered, req.clubName)
+    addRep(x.identifier, req.gang, req.rush and RC.perRush or RC.perOrder)
     save()
     print(('[gmc_gangs] %s delivered %d %s to %s ($%d)'):format(GetPlayerName(src), req.qty, req.item, g.name, pay))
     local msg = ('%s counts it and nods. $%d dirty money. The %s won\'t forget who came through.'):format(g.boss, pay, g.name)
@@ -143,9 +192,11 @@ end)
 -- you shot one of theirs in their hood
 RegisterNetEvent('gmc_gangs:killed', function(gangId)
     local src = source
+    local x = xp(src)
+    if not GANG[gangId] or not x then return end
+    addRep(x.identifier, gangId, RC.killed)
     local club = clubOf(src)
-    if not GANG[gangId] or not club then return end
-    local changed = addLoyalty(gangId, club.key, L.killed, club.name)
+    local changed = club and addLoyalty(gangId, club.key, L.killed, club.name)
     save()
     if changed == 'enemy' then
         notify(src, GANG[gangId].name, ('You\'ve spilled too much %s blood. They\'re at war with %s now - stay out of %s.'):format(GANG[gangId].name, club.name, GANG[gangId].hood), 'error')
@@ -153,32 +204,164 @@ RegisterNetEvent('gmc_gangs:killed', function(gangId)
     end
 end)
 
+-- ------------------------------------------------------------------ joining a gang
+lib.callback.register('gmc_gangs:answerRecruit', function(src, yes)
+    local x = xp(src)
+    if not x then return false, 'Huh?' end
+    local gid = G.offers[x.identifier]
+    if not gid then return false, 'Nobody is asking.' end
+    local g = GANG[gid]
+    G.offers[x.identifier] = nil
+    if not yes then
+        addRep(x.identifier, gid, -5)
+        save()
+        return true, ('%s shrugs. "Your loss."'):format(g.boss)
+    end
+    if G.members[x.identifier] then return false, 'You already claim a set.' end
+    local club = clubOf(src)
+    if club and not isOwn(club.key) and stanceOf(loyalty(gid, club.key)) == 'enemy' then
+        save()
+        return false, ('The %s are at war with %s. That\'s not happening.'):format(g.name, club.name)
+    end
+    G.members[x.identifier] = { gang = gid, since = now().abs }
+    addRep(x.identifier, gid, 10)
+    save()
+    news(('%s is %s now.'):format(GetPlayerName(src), g.name))
+    local msg = ('You\'re %s now. %s turf is your turf, and their orders pay you more.'):format(g.name, g.hood)
+    if club and not isOwn(club.key) and stanceOf(loyalty(gid, club.key)) ~= 'ally' then
+        msg = msg .. (' %s will hear about this - the %s don\'t ride with them.'):format(club.name, g.name)
+    end
+    return true, msg
+end)
+
+lib.callback.register('gmc_gangs:leaveGang', function(src)
+    local x = xp(src)
+    local m = x and G.members[x.identifier]
+    if not m then return false, 'You\'re not in a gang.' end
+    G.members[x.identifier] = nil
+    addRep(x.identifier, m.gang, RC.quit)
+    if G.summons[x.identifier] and G.summons[x.identifier].gang == m.gang then G.summons[x.identifier] = nil end
+    save()
+    return true, ('You\'re done with the %s. They won\'t forget it.'):format(GANG[m.gang].name)
+end)
+
+-- ------------------------------------------------------------------ your club wants a word
+local function walkAway(src, identifier, sm, why)
+    pcall(function() exports.gmc_club:LeaveClub(src) end)
+    pcall(function() exports.gmc_turf:AddStanding(identifier, sm.club, -MT.standingLoss) end)
+    G.marked[identifier] = G.marked[identifier] or {}
+    G.marked[identifier][sm.club] = true
+    G.summons[identifier] = nil
+    G.requests[identifier] = {}
+    news(('%s %s and is an enemy of %s now.'):format(GetPlayerName(src), why, sm.clubName))
+    save()
+end
+
+-- you're in a gang that isn't allied with your club: the club calls you in
+local function checkPlayer(src, m)
+    local x = xp(src)
+    if not x then return end
+    local id = x.identifier
+    local mem = G.members[id]
+    local sm = G.summons[id]
+    if sm then
+        if m > sm.deadline then
+            walkAway(src, id, sm, 'never showed up for a sit-down')
+            notify(src, sm.clubName, ('You didn\'t show. %s took that as your answer - your patch is gone and you\'re their enemy. %s')
+                :format(sm.leader, violenceText(violence(sm.club))), 'error')
+            TriggerClientEvent('gmc_gangs:refresh', src)
+            if math.random() < violence(sm.club) then
+                TriggerClientEvent('gmc_gangs:hit', src, sm.clubName, 2 + math.ceil(violence(sm.club) * 4))
+            end
+        end
+        return
+    end
+    if not mem then return end
+    local club = clubOf(src)
+    if not club or isOwn(club.key) then return end
+    if stanceOf(loyalty(mem.gang, club.key)) == 'ally' then return end
+    local member = exports.gmc_club:GetMember(id)
+    local house = exports.gmc_club:GetClubhouse(id)
+    if not house then return end
+    G.summons[id] = { club = club.key, clubName = club.name, leader = member and member.leader or 'The president', gang = mem.gang,
+        at = { x = house.x, y = house.y, z = house.z }, deadline = m + MT.hours * 60 }
+    save()
+    local g = GANG[mem.gang]
+    notify(src, club.name, ('%s: "I hear you wear %s colors. The %s don\'t ride with us. Clubhouse, %d hours. Come alone." %s')
+        :format(G.summons[id].leader, g.name, g.name, MT.hours, violenceText(violence(club.key))), 'error')
+    TriggerClientEvent('gmc_gangs:refresh', src)
+end
+
+lib.callback.register('gmc_gangs:meeting', function(src, choice)
+    local x = xp(src)
+    local sm = x and G.summons[x.identifier]
+    if not sm then return false end
+    local at = vector3(sm.at.x, sm.at.y, sm.at.z)
+    if #(GetEntityCoords(GetPlayerPed(src)) - at) > 40.0 then return false end
+    local g = GANG[sm.gang]
+    if choice == 'gang' then
+        G.members[x.identifier] = nil
+        addRep(x.identifier, sm.gang, RC.quit)
+        G.summons[x.identifier] = nil
+        pcall(function() exports.gmc_turf:AddStanding(x.identifier, sm.club, 5) end)
+        save()
+        return { kill = false, text = ('%s nods. "Good. Burn those %s colors. You\'re one of us - act like it."'):format(sm.leader, g.name) }
+    end
+    local v = violence(sm.club)
+    local kill = math.random() < v
+    walkAway(src, x.identifier, sm, ('turned in a %s patch for the %s'):format(sm.clubName, g.name))
+    print(('[gmc_gangs] %s left %s for %s (violence %.2f, kill=%s)'):format(GetPlayerName(src), sm.clubName, g.name, v, tostring(kill)))
+    if kill then
+        return { kill = true, crew = 3 + math.ceil(v * 5), text = ('%s stands up. "Nobody walks out of here with our secrets." The door is locked.'):format(sm.leader) }
+    end
+    return { kill = false, text = ('%s: "Take the patch off and get out. Next time we see you, you\'re fair game."'):format(sm.leader) }
+end)
+
 -- ------------------------------------------------------------------ the streets, one game day at a time
 local function dailyTick()
     local names = clubNames()
-    -- the other clubs do business with the gangs too
+    -- the other clubs do business with the gangs too; the violent ones burn bridges
     for _, g in ipairs(C.Gangs) do
         if math.random() < R.npcChancePerDay then
             local club = NPC_CLUBS[math.random(#NPC_CLUBS)]
             if stanceOf(loyalty(g.id, club)) ~= 'enemy' then
-                local ok = math.random() < 0.72
-                addLoyalty(g.id, club, ok and L.npcWin or L.npcFail, names[club])
+                local v = violence(club)
+                local ok = math.random() < (0.85 - v * 0.3)
+                addLoyalty(g.id, club, ok and L.npcWin or math.floor(L.npcFail * (1 + v)), names[club])
             end
         end
     end
-    -- and they ask your club for product
-    for _, id in ipairs(GetPlayers()) do
-        local src = tonumber(id)
+    for _, sid in ipairs(GetPlayers()) do
+        local src = tonumber(sid)
         local x = xp(src)
-        local club = x and clubOf(src)
-        if club then
+        if x then
+            local id = x.identifier
+            local club = clubOf(src)
+            local myGang = G.members[id] and G.members[id].gang
+            -- orders: from every gang that isn't at war with your club, or from your own set
             for _, g in ipairs(C.Gangs) do
-                local open = #(G.requests[x.identifier] or {})
-                if open < R.maxOpen and stanceOf(loyalty(g.id, club.key)) ~= 'enemy' and math.random() < R.chancePerDay then
-                    local req = newRequest(x.identifier, g.id, club)
-                    local p = product(req.item)
-                    notify(src, g.name, ('%s from the %s wants %d %s%s of %s from %s within %d hours. Pays $%d. Phone > Gangs.')
-                        :format(g.boss, g.name, req.qty, p.unit, req.qty == 1 and '' or 's', p.label, club.name, R.deadlineHours, payFor(req)), 'inform')
+                local open = #(G.requests[id] or {})
+                local ok = (club and stanceOf(loyalty(g.id, club.key)) ~= 'enemy') or myGang == g.id
+                if open < R.maxOpen and ok and math.random() < R.chancePerDay then sendRequest(src, id, g, club) end
+            end
+            -- recruiting: gangs you've done right by may ask you in
+            if not myGang and not G.offers[id] and math.random() < RC.chancePerDay then
+                local pool = {}
+                for _, g in ipairs(C.Gangs) do
+                    local warring = club and not isOwn(club.key) and stanceOf(loyalty(g.id, club.key)) == 'enemy'
+                    if rep(id, g.id) >= RC.need and not warring then pool[#pool + 1] = g end
+                end
+                if #pool > 0 then
+                    local g = pool[math.random(#pool)]
+                    G.offers[id] = g.id
+                    TriggerClientEvent('gmc_gangs:recruit', src, g.id)
+                end
+            end
+            -- clubs you walked away from come looking
+            for key in pairs(G.marked[id] or {}) do
+                if math.random() < violence(key) * MT.hitPerDay then
+                    TriggerClientEvent('gmc_gangs:hit', src, names[key] or key, 2 + math.ceil(violence(key) * 4))
+                    break
                 end
             end
         end
@@ -197,7 +380,6 @@ CreateThread(function()
                 dailyTick()
                 changed = true
             end
-            -- orders that ran out of time
             local m = absMin(t)
             for identifier, list in pairs(G.requests) do
                 for i = #list, 1, -1 do
@@ -205,28 +387,39 @@ CreateThread(function()
                     if m > r.deadline then
                         table.remove(list, i)
                         addLoyalty(r.gang, r.club, L.late, r.clubName)
+                        addRep(identifier, r.gang, -5)
                         changed = true
                         local who = ESX.GetPlayerFromIdentifier(identifier)
                         if who then notify(who.source, GANG[r.gang].name, ('You never brought the %s what they asked for. They remember.'):format(GANG[r.gang].name), 'error') end
                     end
                 end
             end
+            for _, sid in ipairs(GetPlayers()) do checkPlayer(tonumber(sid), m) end
             if changed then save() end
         end
     end
 end)
 
--- server console (testing): gmcgangs day | request <gang> | reset
+-- server console (testing): gmcgangs day | request <gang> | recruit <gang> | rep <gang> <n> | loyalty <gang> <n> | hit | reset
 RegisterCommand('gmcgangs', function(src, args)
     if src ~= 0 then return end
-    if args[1] == 'day' then dailyTick() save()
-    elseif args[1] == 'request' and GANG[args[2] or ''] then
-        for _, id in ipairs(GetPlayers()) do
-            local s = tonumber(id)
-            local x, club = xp(s), clubOf(s)
-            if x and club then local r = newRequest(x.identifier, args[2], club) notify(s, GANG[args[2]].name, ('Test order: %d %s.'):format(r.qty, r.item)) end
+    local cmd, gid = args[1], args[2] or ''
+    if cmd == 'reset' then MySQL.update.await("DELETE FROM gmc_settings WHERE setting_key = 'gangs'") print('[gmc_gangs] reset - restart the resource') return end
+    if cmd == 'day' then dailyTick() end
+    for _, sid in ipairs(GetPlayers()) do
+        local s = tonumber(sid)
+        local x, club = xp(s), clubOf(s)
+        if x then
+            if cmd == 'request' and GANG[gid] then sendRequest(s, x.identifier, GANG[gid], club)
+            elseif cmd == 'recruit' and GANG[gid] then G.offers[x.identifier] = gid TriggerClientEvent('gmc_gangs:recruit', s, gid)
+            elseif cmd == 'rep' and GANG[gid] then addRep(x.identifier, gid, tonumber(args[3]) or 25)
+            elseif cmd == 'loyalty' and GANG[gid] and club then G.loyalty[gid][club.key] = tonumber(args[3]) or 0
+            elseif cmd == 'hit' then TriggerClientEvent('gmc_gangs:hit', s, club and club.name or 'Rust Devils MC', 3) end
+            TriggerClientEvent('gmc_gangs:refresh', s)
+            print(('[gmc_gangs] %s: club=%s gang=%s offer=%s summons=%s rep=%s'):format(GetPlayerName(s), club and club.key or '-',
+                json.encode(G.members[x.identifier]), tostring(G.offers[x.identifier]), json.encode(G.summons[x.identifier]), json.encode(G.rep[x.identifier])))
         end
-        save()
-    elseif args[1] == 'reset' then MySQL.update.await("DELETE FROM gmc_settings WHERE setting_key = 'gangs'") print('[gmc_gangs] reset - restart the resource') return end
+    end
+    save()
     print('[gmc_gangs] ' .. json.encode(G.loyalty))
 end, true)

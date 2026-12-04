@@ -31,10 +31,32 @@ Config.Requests = {
     chancePerDay = 0.45,             -- per gang per game day, for your club
     npcChancePerDay = 0.6,           -- per gang per game day, to one of the other clubs
     maxOpen = 3,
-    deadlineHours = 24,              -- game hours
+    deadlineHours = { 6, 48 },       -- game hours, random per order
+    rushHours = 12, rushBonus = 0.25, -- an order due within rushHours pays this much more
+    memberBonus = 0.15,              -- your own gang pays you this much more
     drugQty = { 10, 30 }, gunQty = { 2, 6 },
     premium = 1.10,                  -- they pay club prices plus this
     loyaltyBonus = 0.003,            -- +0.3% per point of loyalty above 0
 }
 
 Config.Hangers = 6                   -- gang members hanging around each territory near you
+
+-- Gangs recruit people they've done business with. Personal standing with a gang (separate from your club's loyalty).
+Config.Recruit = {
+    need = 20, chancePerDay = 0.35,  -- standing needed before a gang might ask you in
+    perOrder = 10, perRush = 15,     -- standing for an order you brought them (rush order)
+    killed = -15, quit = -20,        -- you shot one of theirs / you left them
+}
+
+-- How violent each club is (0..1): how likely they are to kill you at a sit-down when you choose
+-- the gang over the patch, and how often they send people after you once you're their enemy.
+Config.Violence = {
+    rust_devils = 0.75, iron_saints = 0.35, black_vultures = 0.65,
+    steel_pilgrims = 0.25, coyote_kings = 0.50, grim_wardens = 0.90,
+}
+Config.Meeting = {
+    hours = 12,                      -- game hours to show up at the clubhouse when your club summons you
+    standingLoss = 60,               -- standing with the club you walk away from
+    hitPerDay = 0.45,                -- x violence: chance per game day they send a crew after you
+    bikers = { `g_m_y_lost_01`, `g_m_y_lost_02`, `g_m_y_lost_03` },
+}
