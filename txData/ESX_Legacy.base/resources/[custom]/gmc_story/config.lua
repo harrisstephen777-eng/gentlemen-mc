@@ -34,7 +34,26 @@ Config.Arc0 = {
         name = 'Earl', title = 'Earl\'s Used Bikes',
         model = `s_m_m_autoshop_01`, scenario = 'WORLD_HUMAN_CLIPBOARD',
         coords = vector4(-46.0, -1690.0, 29.4, 180.0), -- used car lot (pennant flags, Albany sign), Strawberry - checked in game
-        spawnOffset = vector3(0.0, 5.0, 0.0),             -- where a sold bike is parked (relative to Earl)
+        soldBikeSpot = vector4(-52.0, -1690.0, 29.4, 90.0), -- where a bike you buy is parked (open aisle)
+        -- The rest of the lot: used cars and bikes for sale (decoration - locked, can't be stolen
+        -- off the lot). Two rows of cars facing the middle aisle; Earl walks the rows checking them.
+        lot = {
+            rows = {
+                { y = -1684.0, heading = 180.0, xs = { -56.0, -52.5, -49.0, -45.5, -42.0, -38.5 } },
+                -- back of the lot is shallow (fence at about y -1696): bikes there, not cars
+                { y = -1694.2, heading = 0.0,   xs = { -56.5, -54.7, -52.9, -51.1, -49.3, -47.5, -45.7, -43.9, -42.1, -40.3, -38.5 }, bikes = true },
+            },
+            bikeModels = { `sanchez`, `pcj`, `faggio`, `bati`, `nemesis`, `ruffian`, `vader`, `daemon2`, `nightblade`, `zombieb`, `wolfsbane`, `sovereign`, `enduro`, `akuma` },
+            carModels = { `emperor`, `primo`, `washington`, `tornado`, `manana`, `glendale`, `regina`, `asea`, `ingot`,
+                `stanier`, `minivan`, `sadler`, `bobcatxl`, `rancherxl`, `peyote`, `buccaneer`, `virgo`, `blista` },
+            extraBikes = { -- parked in the aisle next to the three Earl sells
+                { model = `sanchez`, x = -57.0, y = -1691.0 }, { model = `pcj`, x = -55.4, y = -1691.0 },
+                { model = `ruffian`, x = -36.6, y = -1691.0 },
+            },
+            colors = { 0, 1, 4, 12, 27, 29, 38, 64, 70, 88, 111, 112, 131, 134, 145 },
+            -- what Earl does at each vehicle (one picked at random each stop)
+            checks = { 'WORLD_HUMAN_CLIPBOARD', 'CODE_HUMAN_MEDIC_KNEEL', 'WORLD_HUMAN_MAID_CLEAN', 'WORLD_HUMAN_CLIPBOARD', 'WORLD_HUMAN_STAND_IMPATIENT' },
+        },
         bikes = {
             { model = `bagger`, label = 'Western Bagger', price = 7500, note = 'Old touring bike. Slow, but it runs.' },
             { model = `hexer`, label = 'LCC Hexer', price = 11000, note = 'Classic chopper. Real biker\'s bike.' },

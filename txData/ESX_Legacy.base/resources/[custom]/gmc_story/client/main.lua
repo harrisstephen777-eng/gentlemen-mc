@@ -211,8 +211,85 @@ local function spawnShowBikes()
             earlShow[#earlShow + 1] = v
         end
     end
-    print(('[gmc_story] Earl\'s lot: %d bikes on display'):format(#earlShow))
+    -- the rest of the lot: rows of used cars + a few more bikes (all locked, decoration)
+    local L = d.lot
+    if L then
+        local function park(model, x, y, heading)
+            if not loadModel(model, 15000) then return end
+            local v = CreateVehicle(model, x, y, z + 0.6, heading, false, false)
+            SetVehicleOnGroundProperly(v)
+            local c = L.colors[math.random(#L.colors)]
+            SetVehicleColours(v, c, c)
+            SetVehicleDirtLevel(v, math.random() * 4.0)
+            SetVehicleNumberPlateText(v, 'FOR SALE')
+            SetVehicleDoorsLocked(v, 2)
+            SetVehicleUndriveable(v, true)
+            FreezeEntityPosition(v, true)
+            SetEntityInvincible(v, true)
+            SetModelAsNoLongerNeeded(model)
+            earlShow[#earlShow + 1] = v
+        end
+        for _, row in ipairs(L.rows) do
+            for _, x in ipairs(row.xs) do
+                local models = row.bikes and L.bikeModels or L.carModels
+                park(models[math.random(#models)], x, row.y, row.heading)
+            end
+        end
+        for _, b in ipairs(L.extraBikes) do park(b.model, b.x, b.y, d.coords.w + 90.0) end
+    end
+    print(('[gmc_story] Earl\'s lot: %d vehicles on display'):format(#earlShow))
 end
+
+-- Earl's rounds: walk up to a vehicle, check it (clipboard, tires, wipe it down),
+-- move on. When you walk up to him he stops and turns to you.
+local earlBusy = false -- true while you're talking to him
+CreateThread(function()
+    local state, untilT, target = nil, 0, nil
+    local checks = (Z.dealer.lot and Z.dealer.lot.checks) or { 'WORLD_HUMAN_CLIPBOARD' }
+    local home = Z.dealer.coords
+    while true do
+        Wait(500)
+        local ped = earlPed
+        if not (ped and DoesEntityExist(ped)) then
+            state = nil
+        else
+            local now = GetGameTimer()
+            local me = PlayerPedId()
+            local myDist = #(GetEntityCoords(me) - GetEntityCoords(ped))
+            if earlBusy or myDist < 4.0 then
+                if state ~= 'customer' then
+                    state = 'customer'
+                    ClearPedTasks(ped)
+                    TaskTurnPedToFaceEntity(ped, me, -1)
+                    PlayAmbientSpeech1(ped, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
+                end
+            elseif state == 'customer' then
+                if myDist > 6.0 then state, untilT = nil, 0 end
+            elseif state == 'walking' then
+                if now > untilT or #(GetEntityCoords(ped) - target.pos) < 1.0 then
+                    state, untilT = 'checking', now + math.random(10000, 18000)
+                    ClearPedTasks(ped)
+                    if DoesEntityExist(target.veh) then TaskTurnPedToFaceEntity(ped, target.veh, 1200) end
+                    Wait(1300)
+                    TaskStartScenarioInPlace(ped, checks[math.random(#checks)], 0, true)
+                end
+            elseif now > untilT then
+                -- next vehicle on the lot (stand on the aisle side of it)
+                local veh = earlShow[math.random(#earlShow)]
+                if veh and DoesEntityExist(veh) then
+                    local vp = GetEntityCoords(veh)
+                    local side = (home.y > vp.y) and 1 or -1
+                    local pos = vector3(vp.x + (math.random() - 0.5), vp.y + side * 2.6, vp.z)
+                    if math.abs(vp.y - home.y) < 3.0 then pos = vector3(vp.x, vp.y + 1.6, vp.z) end -- bikes in the aisle
+                    target = { veh = veh, pos = pos }
+                    state, untilT = 'walking', now + 15000
+                    ClearPedTasks(ped)
+                    TaskGoStraightToCoord(ped, pos.x, pos.y, pos.z, 1.0, 15000, 0.0, 0.5)
+                end
+            end
+        end
+    end
+end)
 
 -- Earl himself is only there in opening hours.
 local function spawnEarl()
@@ -221,8 +298,8 @@ local function spawnEarl()
     local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
     earlPed = CreatePed(4, d.model, d.coords.x, d.coords.y, z, d.coords.w, false, true)
     SetEntityInvincible(earlPed, true)
-    FreezeEntityPosition(earlPed, true)
     SetBlockingOfNonTemporaryEvents(earlPed, true)
+    SetPedCanRagdoll(earlPed, false)
     TaskStartScenarioInPlace(earlPed, d.scenario, 0, true)
     SetModelAsNoLongerNeeded(d.model)
     print('[gmc_story] Earl is at his lot')
@@ -275,9 +352,9 @@ local function buyBike(index)
     local paid, plate = lib.callback.await('gmc_story:buyBike', false, index)
     if not paid then say('Earl', plate or 'No deal.', 'error') return end
     if not loadModel(b.model) then say('Earl', 'Bike won\'t start. Try again.', 'error') return end
-    local p = GetOffsetFromEntityInWorldCoords(earlPed, Z.dealer.spawnOffset.x, Z.dealer.spawnOffset.y, 0.0)
+    local p = Z.dealer.soldBikeSpot
     local z = groundZ(p.x, p.y, p.z)
-    local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, Z.dealer.coords.w, true, false)
+    local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, p.w, true, false)
     SetVehicleOnGroundProperly(v)
     SetVehicleNumberPlateText(v, plate)
     SetEntityAsMissionEntity(v, true, true)
