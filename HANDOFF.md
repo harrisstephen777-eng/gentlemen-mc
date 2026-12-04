@@ -303,3 +303,8 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - Loyalty per (gang, club key) in `gmc_settings.gangs`: >= 60 ally (respect), <= -30 enemy (members attack you in their hood). Starts random, with one trusted and one hated club per gang.
 - Gangs buy product from clubs: daily random orders to your club (deadline 24 game hours; pay = club price x1.1 + loyalty bonus, dirty money; product comes out of your gmc_turf stash). Filled +8, missed -10, killing their members -12. Other clubs' deals with gangs are simulated daily (street news in phone > Gangs).
 - Console: `gmcgangs [day|request <gang>|reset]`.
+
+## gmc_undercover (2026-12-04)
+- Fixed cast of 12 undercover cops (`Config.Cops`): same name, model and seeded clothes forever. Each game day (`GlobalState.gmcUndercover`) they get a new street spot and maybe a disguise piece (hat / glasses / different top). Random street buyers are never cops now (the per-item `undercover` odds in gmc_turf were removed).
+- Every person you can sell to has a name (prompt "Offer product to <name>"); cops keep theirs. Selling to a cop: lose that product, 3 stars, and the cop is listed under phone > Clubs as a face you know.
+- Console: `gmcuc` (today's posts), `gmcuc shuffle`.

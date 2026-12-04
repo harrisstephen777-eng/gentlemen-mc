@@ -44,11 +44,11 @@ Config.GuardWeapons = { `WEAPON_PISTOL`, `WEAPON_MICROSMG`, `WEAPON_PUMPSHOTGUN`
 -- Paid in dirty money (launder it at the night fence).
 -- street = what a stranger pays per unit; mc = what a club pays at its party.
 Config.Product = {
-    { id = 'weed',   label = 'Weed',   unit = 'bag',  buy = 40,   street = { 80, 140 },    mc = 110,  undercover = 0.05 },
-    { id = 'meth',   label = 'Meth',   unit = 'bag',  buy = 100,  street = { 180, 300 },   mc = 240,  undercover = 0.07 },
-    { id = 'coke',   label = 'Coke',   unit = 'bag',  buy = 150,  street = { 260, 420 },   mc = 330,  undercover = 0.08 },
-    { id = 'pistol', label = 'Pistol', unit = 'gun',  buy = 1500, street = { 2400, 3400 }, mc = 2900, undercover = 0.15 },
-    { id = 'smg',    label = 'SMG',    unit = 'gun',  buy = 4000, street = { 6000, 8000 }, mc = 7200, undercover = 0.18 },
+    { id = 'weed',   label = 'Weed',   unit = 'bag',  buy = 40,   street = { 80, 140 },    mc = 110 },
+    { id = 'meth',   label = 'Meth',   unit = 'bag',  buy = 100,  street = { 180, 300 },   mc = 240 },
+    { id = 'coke',   label = 'Coke',   unit = 'bag',  buy = 150,  street = { 260, 420 },   mc = 330 },
+    { id = 'pistol', label = 'Pistol', unit = 'gun',  buy = 1500, street = { 2400, 3400 }, mc = 2900 },
+    { id = 'smg',    label = 'SMG',    unit = 'gun',  buy = 4000, street = { 6000, 8000 }, mc = 7200 },
 }
 Config.RefuseChance = 0.30          -- a stranger says no
 Config.MaxPerSale = 3               -- a stranger buys 1-3 units

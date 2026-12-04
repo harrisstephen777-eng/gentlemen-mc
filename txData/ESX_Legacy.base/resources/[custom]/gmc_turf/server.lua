@@ -315,19 +315,22 @@ end)
 exports('Shelf', function() return turf.stock end)
 
 -- ------------------------------------------------------------------ selling
-lib.callback.register('gmc_turf:streetSell', function(src, item)
+lib.callback.register('gmc_turf:streetSell', function(src, item, copId)
     local xPlayer = xp(src)
     local p = PRODUCT[item]
     if not xPlayer or not p then return { result = 'none' } end
     local have = stock(xPlayer.identifier)[item] or 0
     if have < 1 then return { result = 'none' } end
     local club = partyHere(src) -- at a club party: these are bikers, not cops
-    if math.random() < (club and 0.15 or C.RefuseChance) then return { result = 'refuse' } end
-    if not club and math.random() < p.undercover then
+    -- the city's undercover cops are always the same people (gmc_undercover); everyone else is a real buyer
+    local isCop = not club and copId and GetResourceState('gmc_undercover') == 'started' and exports.gmc_undercover:IsCop(copId)
+    if isCop then
         addStock(xPlayer.identifier, item, -have)
-        print(('[gmc_turf] %s sold to an undercover cop (%s), lost %d'):format(GetPlayerName(src), item, have))
+        exports.gmc_undercover:Burn(xPlayer.identifier, copId)
+        print(('[gmc_turf] %s sold to undercover cop %s (%s), lost %d'):format(GetPlayerName(src), copId, item, have))
         return { result = 'undercover', lost = have, label = p.label }
     end
+    if math.random() < (club and 0.15 or C.RefuseChance) then return { result = 'refuse' } end
     local qty = math.random(1, math.min(C.MaxPerSale, have))
     local each = club and p.mc or math.random(p.street[1], p.street[2])
     local t = now()

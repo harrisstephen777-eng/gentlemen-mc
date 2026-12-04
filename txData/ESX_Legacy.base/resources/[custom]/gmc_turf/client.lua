@@ -232,7 +232,8 @@ local function buyerNearby()
                 local t = GetPedType(ped)
                 local scripted = IsEntityAMissionEntity(ped)
                 -- strangers on the street, or the crowd at a club party; never cops, guards, shopkeepers
-                if t ~= 6 and t ~= 27 and t ~= 29 and (not scripted or party) and ped ~= compound.qm then
+                local uc = GetResourceState('gmc_undercover') == 'started' and exports.gmc_undercover:IsOurPed(ped)
+                if t ~= 6 and t ~= 27 and t ~= 29 and (not scripted or party or uc) and ped ~= compound.qm then
                     best, bestD = ped, d
                 end
             end
@@ -248,29 +249,37 @@ local function handoff(ped)
     end
 end
 
+local function whoIs(ped)
+    if GetResourceState('gmc_undercover') ~= 'started' then return 'them', nil end
+    local ok, name, copId = pcall(function() return exports.gmc_undercover:NameOf(ped) end)
+    if ok and name then return name, copId end
+    return 'them', nil
+end
+
 local function offer(ped)
     offered[ped] = true
+    local name, copId = whoIs(ped)
     local choices = {}
     for _, p in ipairs(C.Product) do
         local n = S.stock[p.id] or 0
         if n > 0 then choices[#choices + 1] = { label = ('%s  (you have %d)'):format(p.label, n), value = p.id } end
     end
-    local item = GMC.choose('Offer them what?', choices)
+    local item = GMC.choose(('Offer %s what?'):format(name), choices)
     if not item or not DoesEntityExist(ped) or IsPedDeadOrDying(ped, true) then return end
     local me = PlayerPedId()
     ClearPedTasks(ped)
     TaskTurnPedToFaceEntity(ped, me, 1500)
     TaskTurnPedToFaceEntity(me, ped, 1500)
     Wait(1300)
-    local r = lib.callback.await('gmc_turf:streetSell', false, item)
+    local r = lib.callback.await('gmc_turf:streetSell', false, item, copId)
     if not r or r.result == 'none' then return end
     if r.result == 'refuse' then
         PlayAmbientSpeech1(ped, 'GENERIC_NO', 'SPEECH_PARAMS_FORCE_NORMAL')
-        say('"Get away from me."', 'error', 'No sale')
+        say(('%s: "Get away from me."'):format(name), 'error', 'No sale')
         TaskSmartFleePed(ped, me, 40.0, 15000, false, false)
     elseif r.result == 'undercover' then
         PlayAmbientSpeech1(ped, 'GENERIC_INSULT_HIGH', 'SPEECH_PARAMS_FORCE_SHOUTED')
-        say(('"LSPD! You\'re under arrest!" It was an undercover cop. They took all %d of your %s. RUN.'):format(r.lost, r.label), 'error', 'Undercover!')
+        say(('%s: "LSPD! You\'re under arrest!" %s is an undercover cop - and always will be. They took all %d of your %s. RUN.'):format(name, name, r.lost, r.label), 'error', 'Undercover!')
         SetPlayerWantedLevel(PlayerId(), 3, false)
         SetPlayerWantedLevelNow(PlayerId(), false)
         GiveWeaponToPed(ped, `WEAPON_PISTOL`, 60, false, true)
@@ -278,7 +287,7 @@ local function offer(ped)
     else
         handoff(ped)
         Wait(2000)
-        say(('Sold %d %s%s of %s for $%d (dirty money).%s'):format(r.qty, r.unit, r.qty == 1 and '' or 's', r.label, r.total,
+        say(('Sold %d %s%s of %s to %s for $%d (dirty money).%s'):format(r.qty, r.unit, r.qty == 1 and '' or 's', r.label, name, r.total,
             r.club and (' ' .. r.club .. ' won\'t forget it.') or ''), 'success', 'Sale')
         TaskWanderStandard(ped, 10.0, 10)
     end
@@ -570,7 +579,7 @@ CreateThread(function()
             if buyer then
                 sleep = 0
                 BeginTextCommandDisplayHelp('STRING')
-                AddTextComponentSubstringPlayerName('~INPUT_DETONATE~ Offer product')
+                AddTextComponentSubstringPlayerName(('~INPUT_DETONATE~ Offer product to %s'):format((whoIs(buyer))))
                 EndTextCommandDisplayHelp(0, false, false, -1)
                 if IsControlJustReleased(0, 47) then offer(buyer) end
             else
@@ -629,6 +638,10 @@ exports('PhoneRows', function()
         local g = S.standing[C.Home.id] or { standing = 0 }
         rows[#rows + 1] = { label = C.Home.name .. ' (dominant)', info = S.officer and ('Standing %d - they look at officers like you'):format(g.standing)
             or ('Standing %d - they only patch in officers of other clubs'):format(g.standing) }
+    end
+    if GetResourceState('gmc_undercover') == 'started' then
+        local ok, uc = pcall(function() return exports.gmc_undercover:PhoneRows() end)
+        if ok and uc then for _, row in ipairs(uc) do rows[#rows + 1] = row end end
     end
     return rows
 end)
