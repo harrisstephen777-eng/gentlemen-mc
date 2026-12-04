@@ -1,0 +1,733 @@
+local ESX = exports['es_extended']:getSharedObject()
+local A, M = Config.Arc1, Config.TestRide
+local CLUBS = A.clubs
+local DEACON_INDEX = #CLUBS
+for i, c in ipairs(CLUBS) do if c.id == Config.JoinClubId then DEACON_INDEX = i end end
+local DEACON = CLUBS[DEACON_INDEX]
+
+local state = nil          -- from server: { bikeRegistered, hasVest, ownClub, visited, joined, testRideDone, active }
+local leaders = {}         -- club index -> { ped, bike }
+local objectiveBlip = nil
+local mission = nil        -- test ride: { phase, deadline, bike, pickupBlip, bikeBlip }
+local textShown = nil
+local updateClubBlips      -- defined further down (forward declaration)
+
+-- Helpers -------------------------------------------------------------------
+
+-- Re-request until loaded: GTA can drop a single request when the slow
+-- drive is busy (this is what caused the black screen at character select).
+local function loadModel(model, timeoutMs)
+    local t0 = GetGameTimer()
+    RequestModel(model)
+    while not HasModelLoaded(model) do
+        Wait(200)
+        RequestModel(model)
+        if GetGameTimer() - t0 > (timeoutMs or 30000) then
+            print(('[gmc_story] model %s failed to load'):format(model))
+            return false
+        end
+    end
+    return true
+end
+
+local function groundZ(x, y, z)
+    RequestCollisionAtCoord(x, y, z)
+    for _ = 1, 20 do
+        local found, gz = GetGroundZFor_3dCoord(x, y, z + 5.0, false)
+        if found then return gz end
+        Wait(50)
+    end
+    return z
+end
+
+local function say(who, text, kind)
+    lib.notify({ title = who, description = text, type = kind or 'inform', duration = 9000 })
+end
+
+local function setText(text)
+    if text == textShown then return end
+    textShown = text
+    if text then lib.showTextUI(text, { position = 'left-center' }) else lib.hideTextUI() end
+end
+
+local function removeBlip(b) if b and DoesBlipExist(b) then RemoveBlip(b) end end
+
+local function nameBlip(blip, label)
+    BeginTextCommandSetBlipName('STRING')
+    AddTextComponentSubstringPlayerName(label)
+    EndTextCommandSetBlipName(blip)
+end
+
+local function now() return GlobalState.gmcTime end
+
+local function partyLabel(c)
+    return ('%s night, 20:00-04:00'):format(GmcTime.Days[c.night])
+end
+
+RegisterCommand('time', function()
+    local t = now()
+    if not t then return end
+    local tonight = 'No club party tonight.'
+    for _, c in ipairs(Config.Arc1.clubs) do
+        if IsPartyNight(c, t) or t.day == c.night then
+            tonight = ('%s party tonight (20:00-04:00).'):format(c.club)
+        end
+    end
+    lib.notify({
+        title = GmcTime.Format(t),
+        description = ('%s\nShops %s.'):format(tonight, ShopsOpen(t) and 'open until 20:00' or 'closed (open 06:00)'),
+        type = 'inform', duration = 9000,
+    })
+end, false)
+
+local function refreshState()
+    state = lib.callback.await('gmc_story:getState', false)
+    return state
+end
+
+-- Mission 0 map markers: Earl's lot (with route), City Hall, Paint & Spray
+local Z = Config.Arc0
+local m0Blips = {}
+
+local function clearM0Blips()
+    for _, b in ipairs(m0Blips) do removeBlip(b) end
+    m0Blips = {}
+end
+
+local function showM0Blips(route)
+    clearM0Blips()
+    local d = Z.dealer.coords
+    local b = AddBlipForCoord(d.x, d.y, d.z)
+    SetBlipSprite(b, 226) SetBlipColour(b, 5) SetBlipRoute(b, route == true)
+    nameBlip(b, 'Getting a Ride: Earl\'s Used Bikes')
+    m0Blips[#m0Blips + 1] = b
+    for _, r in pairs(Z.registration) do
+        local rb = AddBlipForCoord(r.coords.x, r.coords.y, r.coords.z)
+        SetBlipSprite(rb, r.blip.sprite) SetBlipColour(rb, r.blip.colour)
+        nameBlip(rb, ('Register bike: %s ($%d)'):format(r.label, r.fee))
+        m0Blips[#m0Blips + 1] = rb
+    end
+end
+
+-- Objective marker: Patch Maker (no vest yet) or Deacon (mission 2).
+-- The five clubhouses are always on the map (updateClubBlips).
+local function patchMakerCoords()
+    if GetResourceState('gmc_myclub') ~= 'started' then return nil end
+    local ok, c = pcall(function() return exports.gmc_myclub:PatchMakerCoords() end)
+    return ok and c or nil
+end
+
+local function updateObjective()
+    removeBlip(objectiveBlip)
+    objectiveBlip = nil
+    clearM0Blips()
+    if updateClubBlips then updateClubBlips() end
+    if not state or mission then return end
+
+    -- Order: Patch Maker first (take a cab), then a registered bike, then the clubs.
+    local target, label
+    local needPatchMaker = not state.hasVest and not state.ownClub
+    if not state.bikeRegistered then
+        showM0Blips(not needPatchMaker) -- bike shops on the map; route only once the Patch Maker is done
+    end
+    if needPatchMaker then
+        target, label = patchMakerCoords(), 'Start here: the Patch Maker (call a cab: D-pad Up > Phone)'
+    elseif state.ownClub or not state.bikeRegistered then
+        return
+    elseif state.joined and not state.testRideDone then
+        target, label = DEACON.coords, ('The Test Ride: talk to Deacon (%s)'):format(partyLabel(DEACON))
+    end
+    if not target then return end
+    objectiveBlip = AddBlipForCoord(target.x, target.y, target.z)
+    SetBlipSprite(objectiveBlip, 226)
+    SetBlipColour(objectiveBlip, 5)
+    SetBlipScale(objectiveBlip, 1.0)
+    SetBlipRoute(objectiveBlip, true)
+    nameBlip(objectiveBlip, label)
+end
+
+-- Story start ---------------------------------------------------------------
+
+local function showArc1Intro()
+    lib.alertDialog({
+        header = 'Mission 1 - Looking for a Home',
+        content = A.intro .. '\n\nThe Patch Maker is marked on your map (open 06:00 - 20:00).',
+        centered = true,
+    })
+end
+
+local function showClubsIntro()
+    lib.alertDialog({ header = 'The Clubs of Los Santos', content = A.clubsIntro, centered = true })
+end
+
+-- gmc_myclub tells us when the Patch Maker gave you a vest or set up your own club
+AddEventHandler('gmc_story:refresh', function(what)
+    if not refreshState() then return end
+    updateObjective()
+    if what == 'vest' then
+        showClubsIntro()
+        if not state.bikeRegistered then
+            lib.alertDialog({ header = 'Mission 0 - Getting a Ride', content = 'The clubs will not talk to you without a bike under you.\n\n' .. Z.intro, centered = true })
+        end
+    end
+end)
+
+local function beginStory()
+    Wait(4000) -- let the spawn fade finish
+    if not refreshState() then return end
+    if not state.hasVest and not state.ownClub then
+        showArc1Intro()
+    elseif not state.bikeRegistered then
+        lib.alertDialog({ header = 'Mission 0 - Getting a Ride', content = Z.intro, centered = true })
+    end
+    updateObjective()
+end
+
+-- Mission 0: Earl, buying, registering, /bike ------------------------------
+
+local earlPed, earlShow = nil, {}
+local myBike = nil -- the registered bike entity, once spawned with /bike
+
+local function spawnEarl()
+    local d = Z.dealer
+    if not loadModel(d.model) then return end
+    local z = groundZ(d.coords.x, d.coords.y, d.coords.z)
+    earlPed = CreatePed(4, d.model, d.coords.x, d.coords.y, z, d.coords.w, false, true)
+    SetEntityInvincible(earlPed, true)
+    FreezeEntityPosition(earlPed, true)
+    SetBlockingOfNonTemporaryEvents(earlPed, true)
+    TaskStartScenarioInPlace(earlPed, d.scenario, 0, true)
+    SetModelAsNoLongerNeeded(d.model)
+    -- display bikes in a row beside Earl (not drivable)
+    for i, b in ipairs(d.bikes) do
+        if loadModel(b.model, 15000) then
+            local p = GetOffsetFromEntityInWorldCoords(earlPed, -2.0 - i * 1.6, 1.0, 0.0)
+            local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, d.coords.w + 90.0, false, false)
+            SetVehicleOnGroundProperly(v)
+            SetVehicleDoorsLocked(v, 2)
+            FreezeEntityPosition(v, true)
+            SetEntityInvincible(v, true)
+            SetModelAsNoLongerNeeded(b.model)
+            earlShow[#earlShow + 1] = v
+        end
+    end
+end
+
+local function despawnEarl()
+    if earlPed and DoesEntityExist(earlPed) then DeleteEntity(earlPed) end
+    for _, v in ipairs(earlShow) do if DoesEntityExist(v) then DeleteEntity(v) end end
+    earlPed, earlShow = nil, {}
+end
+
+CreateThread(function()
+    while true do
+        Wait(1000)
+        local dist = #(GetEntityCoords(PlayerPedId()) - Z.dealer.coords.xyz)
+        local open = ShopsOpen(now())
+        if open and dist < 120.0 and not (earlPed and DoesEntityExist(earlPed)) then
+            spawnEarl()
+        elseif (dist > 150.0 or not open) and earlPed then
+            despawnEarl() -- Earl goes home at night
+        end
+    end
+end)
+
+local function buyBike(index)
+    local b = Z.dealer.bikes[index]
+    local ok = lib.alertDialog({
+        header = ('Buy the %s?'):format(b.label),
+        content = ('**$%d** from your bank.\n\nEarl: "%s Comes with a bill of sale - take it to City Hall and get it registered proper."'):format(b.price, b.note),
+        centered = true, cancel = true,
+        labels = { confirm = 'Buy it', cancel = 'Never mind' },
+    })
+    if ok ~= 'confirm' then return end
+    local paid, plate = lib.callback.await('gmc_story:buyBike', false, index)
+    if not paid then say('Earl', plate or 'No deal.', 'error') return end
+    if not loadModel(b.model) then say('Earl', 'Bike won\'t start. Try again.', 'error') return end
+    local p = GetOffsetFromEntityInWorldCoords(earlPed, Z.dealer.spawnOffset.x, Z.dealer.spawnOffset.y, 0.0)
+    local z = groundZ(p.x, p.y, p.z)
+    local v = CreateVehicle(b.model, p.x, p.y, z + 0.5, Z.dealer.coords.w, true, false)
+    SetVehicleOnGroundProperly(v)
+    SetVehicleNumberPlateText(v, plate)
+    SetEntityAsMissionEntity(v, true, true)
+    SetVehicleHasBeenOwnedByPlayer(v, true)
+    SetModelAsNoLongerNeeded(b.model)
+    TriggerServerEvent('gmc_story:boughtBikeSpawned', NetworkGetNetworkIdFromEntity(v))
+    say('Earl', 'She\'s parked right there. Temporary plates - get to City Hall and register her.', 'success')
+end
+
+local function talkToEarl()
+    if state and state.bikeRegistered then
+        say('Earl', 'You\'ve already got a ride. Lost it? Type /bike.')
+        return
+    end
+    local options = {}
+    for i, b in ipairs(Z.dealer.bikes) do
+        options[#options + 1] = {
+            title = ('%s - $%d'):format(b.label, b.price),
+            description = b.note,
+            icon = 'motorcycle',
+            onSelect = function() buyBike(i) end,
+        }
+    end
+    lib.registerContext({ id = 'gmc_earl', title = Z.dealer.title, options = options })
+    lib.showContext('gmc_earl')
+end
+
+local function registerBike(where)
+    local ok, result = lib.callback.await('gmc_story:registerBike', false, where)
+    if not ok then say(Z.registration[where].label, result or 'Not now.', 'error') return end
+    local veh = GetVehiclePedIsIn(PlayerPedId(), false)
+    if veh ~= 0 then
+        SetVehicleNumberPlateText(veh, result.plate)
+        SetVehicleColours(veh, result.color1, result.color2)
+        SetEntityAsMissionEntity(veh, true, true)
+        SetVehicleHasBeenOwnedByPlayer(veh, true)
+        myBike = veh
+    end
+    PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
+    lib.alertDialog({
+        header = 'Mission passed: Getting a Ride',
+        content = (where == 'spray'
+            and 'Fresh paint, new plates, no questions asked. Nobody will recognize her now.'
+            or 'The clerk stamps your papers. She\'s legally yours.')
+            .. ('\n\nPlate: **%s**  -  if you ever lose your bike, type **/bike** to bring it to you.'):format(result.plate),
+        centered = true,
+    })
+    refreshState()
+    if state and state.hasVest and not state.ownClub then showClubsIntro()
+    elseif state and not state.ownClub then showArc1Intro() end
+    updateObjective()
+end
+
+RegisterCommand('bike', function()
+    if myBike and DoesEntityExist(myBike) and not IsEntityDead(myBike) then
+        local p = GetEntityCoords(myBike)
+        SetNewWaypoint(p.x, p.y)
+        say('Your bike', 'Marked on your map.')
+        return
+    end
+    -- Bikes live in garages now: park with [G] at any garage, take it out there.
+    say('Your bike', 'Your bike is in a garage or at the impound lot. Garages and the impound are on your map - walk up and press [G].')
+end, false)
+
+-- Prompts: talk to Earl (on foot), register (riding a bike at City Hall / spray)
+CreateThread(function()
+    while true do
+        local sleep = 500
+        local prompt, action = nil, nil
+        if state and not state.bikeRegistered and not mission then
+            local ped = PlayerPedId()
+            local pos = GetEntityCoords(ped)
+            local veh = GetVehiclePedIsIn(ped, false)
+            if veh == 0 then
+                if earlPed and DoesEntityExist(earlPed) and #(pos - GetEntityCoords(earlPed)) < 2.5 then
+                    prompt, action = '[E] Buy a bike from Earl', talkToEarl
+                end
+            elseif GetVehicleClass(veh) == 8 and GetPedInVehicleSeat(veh, -1) == ped then
+                for where, r in pairs(Z.registration) do
+                    if #(pos - r.coords) <= r.radius then
+                        if not ShopsOpen(now()) then
+                            prompt = ('%s - Closed (opens 06:00)'):format(r.label)
+                            action = function() say(r.label, 'Closed for the night. Come back after 06:00.', 'error') end
+                        else
+                            prompt = where == 'spray'
+                                and ('[E] Respray + new plates ($%d)'):format(r.fee)
+                                or ('[E] Register bike ($%d, needs bill of sale)'):format(r.fee)
+                            action = function() registerBike(where) end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+        if prompt then
+            sleep = 0
+            setText(prompt)
+            if IsControlJustReleased(0, 51) then
+                setText(nil)
+                action()
+            end
+        elseif textShown and (textShown:find('Earl') or textShown:find('Respray') or textShown:find('Register bike') or textShown:find('Closed')) then
+            setText(nil)
+        end
+        Wait(sleep)
+    end
+end)
+
+RegisterNetEvent('esx:playerLoaded', function()
+    CreateThread(beginStory)
+end)
+
+AddEventHandler('onClientResourceStart', function(res)
+    if res == GetCurrentResourceName() and ESX.IsPlayerLoaded() then
+        CreateThread(beginStory)
+    end
+end)
+
+-- Club leaders (spawned only when you're nearby) ----------------------------
+
+local function spawnLeader(i)
+    local c = CLUBS[i]
+    if not loadModel(c.model) then return end
+    local z = groundZ(c.coords.x, c.coords.y, c.coords.z)
+    local ped = CreatePed(4, c.model, c.coords.x, c.coords.y, z, c.coords.w, false, true)
+    SetEntityInvincible(ped, true)
+    FreezeEntityPosition(ped, true)
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    TaskStartScenarioInPlace(ped, c.scenario, 0, true)
+    SetModelAsNoLongerNeeded(c.model)
+
+    local bike = nil
+    if c.bike and loadModel(c.bike, 15000) then
+        local p = GetOffsetFromEntityInWorldCoords(ped, 2.0, -1.0, 0.0)
+        bike = CreateVehicle(c.bike, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
+        SetVehicleOnGroundProperly(bike)
+        SetVehicleDoorsLocked(bike, 2)
+        FreezeEntityPosition(bike, true)
+        SetModelAsNoLongerNeeded(c.bike)
+    end
+
+    -- the party: a few bikers hanging out, and their bikes
+    local extras = {}
+    for _, g in ipairs(A.partyCrowd) do
+        if loadModel(g.model, 15000) then
+            local p = GetOffsetFromEntityInWorldCoords(ped, g.offset.x, g.offset.y, 0.0)
+            local e = CreatePed(4, g.model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, false, true)
+            SetEntityInvincible(e, true)
+            SetBlockingOfNonTemporaryEvents(e, true)
+            TaskStartScenarioInPlace(e, g.scenario, 0, true)
+            SetModelAsNoLongerNeeded(g.model)
+            extras[#extras + 1] = e
+        end
+    end
+    for n, model in ipairs(A.partyBikes) do
+        if loadModel(model, 15000) then
+            local p = GetOffsetFromEntityInWorldCoords(ped, -2.0 - n * 1.6, -2.0, 0.0)
+            local v = CreateVehicle(model, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
+            SetVehicleOnGroundProperly(v)
+            SetVehicleDoorsLocked(v, 2)
+            FreezeEntityPosition(v, true)
+            SetModelAsNoLongerNeeded(model)
+            extras[#extras + 1] = v
+        end
+    end
+    leaders[i] = { ped = ped, bike = bike, extras = extras }
+end
+
+local function despawnLeader(i)
+    local l = leaders[i]
+    if not l then return end
+    if DoesEntityExist(l.ped) then DeleteEntity(l.ped) end
+    if l.bike and DoesEntityExist(l.bike) then DeleteEntity(l.bike) end
+    for _, e in ipairs(l.extras or {}) do if DoesEntityExist(e) then DeleteEntity(e) end end
+    leaders[i] = nil
+end
+
+-- Leaders only exist at their own club's party night (and when you're near)
+CreateThread(function()
+    while true do
+        Wait(1000)
+        local pos = GetEntityCoords(PlayerPedId())
+        local t = now()
+        for i, c in ipairs(CLUBS) do
+            local dist = #(pos - c.coords.xyz)
+            local party = IsPartyNight(c, t)
+            if party and dist < 120.0 and not (leaders[i] and DoesEntityExist(leaders[i].ped)) then
+                spawnLeader(i)
+            elseif leaders[i] and (dist > 150.0 or not party) then
+                despawnLeader(i)
+            end
+        end
+    end
+end)
+
+-- The five clubhouses are always on the map, with their party night
+local clubBlips = {}
+updateClubBlips = function()
+    for _, b in ipairs(clubBlips) do removeBlip(b) end
+    clubBlips = {}
+    local B = A.clubhouseBlip
+    for i, c in ipairs(CLUBS) do
+        local b = AddBlipForCoord(c.coords.x, c.coords.y, c.coords.z)
+        SetBlipSprite(b, B.sprite)
+        SetBlipColour(b, (state and state.visited and state.visited[c.id]) and 39 or B.colour)
+        SetBlipScale(b, B.scale)
+        SetBlipAsShortRange(b, false)
+        nameBlip(b, ('%s clubhouse (party %s)'):format(c.club, partyLabel(c)))
+        clubBlips[#clubBlips + 1] = b
+    end
+end
+CreateThread(function() Wait(3000) updateClubBlips() end)
+
+-- Day/night reminders
+CreateThread(function()
+    local lastHour = nil
+    while true do
+        Wait(2000)
+        local t = now()
+        if t and state and t.hour ~= lastHour then
+            lastHour = t.hour
+            if not state.bikeRegistered then
+                if t.hour == 18 then
+                    say('Clock', 'Two hours until nightfall. Earl, City Hall and the paint & spray close at 20:00.', 'warning')
+                elseif t.hour == Config.ShopHours.close then
+                    say('Clock', 'Night fell and you still don\'t have a registered bike. Everything\'s closed until 06:00 - you\'ll miss the parties until you\'re riding legit.', 'error')
+                elseif t.hour == Config.ShopHours.open then
+                    say('Clock', 'Morning. Shops are open - get that bike sorted before 20:00.', 'inform')
+                end
+            elseif state.hasVest and not state.joined and not state.ownClub and t.hour == Config.PartyHours.start then
+                for _, c in ipairs(CLUBS) do
+                    if t.day == c.night and not state.visited[c.id] then
+                        say(c.club, ('The %s party just started at their clubhouse. %s is there until 04:00.'):format(c.club, c.leader), 'success')
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Mission 2: The Test Ride ---------------------------------------------------
+
+local function cleanupRide(deleteBike)
+    if not mission then return end
+    removeBlip(mission.pickupBlip)
+    removeBlip(mission.bikeBlip)
+    removeBlip(mission.returnBlip)
+    if deleteBike and mission.bike and DoesEntityExist(mission.bike) then
+        SetEntityAsMissionEntity(mission.bike, true, true)
+        DeleteVehicle(mission.bike)
+    end
+    mission = nil
+    setText(nil)
+end
+
+local function failRide(reason)
+    TriggerServerEvent('gmc_story:failTestRide')
+    say('Deacon', reason .. ' Come see me when you want another shot.', 'error')
+    PlaySoundFrontend(-1, 'ScreenFlash', 'MissionFailedSounds', true)
+    cleanupRide(true)
+    updateObjective()
+end
+
+local function spawnRideBike()
+    if not loadModel(M.bikeModel) then return end
+    local p = M.pickup
+    local z = groundZ(p.x, p.y, p.z)
+    local bike = CreateVehicle(M.bikeModel, p.x, p.y, z + 0.5, p.w, true, false)
+    SetVehicleOnGroundProperly(bike)
+    SetVehicleNumberPlateText(bike, M.plate)
+    SetVehicleColours(bike, 0, 0)
+    SetEntityAsMissionEntity(bike, true, true)
+    SetModelAsNoLongerNeeded(M.bikeModel)
+    mission.bike = bike
+    TriggerServerEvent('gmc_story:bikeSpawned', NetworkGetNetworkIdFromEntity(bike))
+
+    removeBlip(mission.pickupBlip)
+    mission.pickupBlip = nil
+    mission.bikeBlip = AddBlipForEntity(bike)
+    SetBlipSprite(mission.bikeBlip, 226)
+    SetBlipColour(mission.bikeBlip, 5)
+    SetBlipRoute(mission.bikeBlip, true)
+    nameBlip(mission.bikeBlip, 'Deacon\'s bike')
+end
+
+local function passRide(ped, bike)
+    TaskLeaveVehicle(ped, bike, 0)
+    Wait(2500)
+    cleanupRide(true)
+    PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
+    lib.alertDialog({
+        header = 'Mission passed: The Test Ride',
+        content = ('"Not a scratch on her." Deacon pockets the keys and almost smiles.\n\n'
+            .. '"Alright, hang-around. You can follow orders. Keep showing up and the club will notice."\n\n'
+            .. '**+%d club rep  |  +$%d**  -  type **/club** to see your standing.'):format(M.rewardRep, M.rewardMoney),
+        centered = true,
+    })
+    refreshState()
+    updateObjective()
+end
+
+local function startTestRide()
+    removeBlip(objectiveBlip)
+    objectiveBlip = nil
+    mission = { phase = 'pickup', deadline = GetGameTimer() + M.timeLimit * 1000 }
+    mission.pickupBlip = AddBlipForCoord(M.pickup.x, M.pickup.y, M.pickup.z)
+    SetBlipSprite(mission.pickupBlip, 226)
+    SetBlipColour(mission.pickupBlip, 5)
+    SetBlipRoute(mission.pickupBlip, true)
+    nameBlip(mission.pickupBlip, 'Pick up Deacon\'s bike')
+    say('Deacon', 'Black Daemon, parked outside the custom shop in Burton. It\'s on your map.')
+
+    CreateThread(function()
+        while mission do
+            Wait(250)
+            local ped = PlayerPedId()
+            local left = math.floor((mission.deadline - GetGameTimer()) / 1000)
+            local bike = mission.bike
+
+            if left <= 0 then failRide('Too slow. Deacon doesn\'t wait.') break end
+            if IsEntityDead(ped) then failRide('You got yourself killed.') break end
+            if bike and not DoesEntityExist(bike) then failRide('His bike is gone.') break end
+            if bike and (IsEntityDead(bike) or GetVehicleBodyHealth(bike) < M.minBodyHealth
+                or GetVehicleEngineHealth(bike) < M.minEngineHealth) then
+                failRide('You wrecked his bike.') break
+            end
+
+            local mins, secs = math.floor(left / 60), left % 60
+            if mission.phase == 'pickup' then
+                setText(('Get Deacon\'s bike - %d:%02d'):format(mins, secs))
+                if not bike and #(GetEntityCoords(ped) - M.pickup.xyz) < 150.0 then
+                    spawnRideBike()
+                elseif bike and GetVehiclePedIsIn(ped, false) == bike then
+                    mission.phase = 'return'
+                    removeBlip(mission.bikeBlip)
+                    mission.bikeBlip = nil
+                    mission.returnBlip = AddBlipForCoord(DEACON.coords.x, DEACON.coords.y, DEACON.coords.z)
+                    SetBlipSprite(mission.returnBlip, 226)
+                    SetBlipColour(mission.returnBlip, 5)
+                    SetBlipRoute(mission.returnBlip, true)
+                    nameBlip(mission.returnBlip, 'Bring it to Deacon')
+                    say('Deacon', 'Got it? Now ride it back to me. Easy on the paint.')
+                end
+            else
+                setText(('Ride it back to Deacon - %d:%02d  |  bike %d%%'):format(
+                    mins, secs, math.floor(math.max(0, GetVehicleBodyHealth(bike)) / 10)))
+                if GetVehiclePedIsIn(ped, false) == bike
+                    and #(GetEntityCoords(ped) - DEACON.coords.xyz) <= M.deliverRadius then
+                    local ok, msg = lib.callback.await('gmc_story:completeTestRide', false)
+                    if ok then passRide(ped, bike) break end
+                    if msg then say('Deacon', msg, 'error') end
+                    if not refreshState().active then cleanupRide(true) updateObjective() break end
+                    Wait(3000)
+                end
+            end
+        end
+    end)
+end
+
+-- Talking to club leaders ----------------------------------------------------
+
+local function testRideOffer()
+    if state.testRideDone then
+        say('Deacon', 'Keep your nose clean, hang-around. More work soon.')
+        return
+    end
+    if mission then return end
+    local choice = lib.alertDialog({
+        header = 'Deacon - The Test Ride',
+        content = '"Words are cheap. Let\'s see if you can follow orders."\n\n'
+            .. '"One of our bikes is sitting outside the custom shop in Burton. Bring it back here in **8 minutes**. '
+            .. 'Scratch it up and don\'t bother coming back."',
+        centered = true,
+        cancel = true,
+        labels = { confirm = 'On my way', cancel = 'Not now' },
+    })
+    if choice ~= 'confirm' then return end
+    local ok, msg = lib.callback.await('gmc_story:startTestRide', false)
+    if ok then startTestRide() else say('Deacon', msg or 'Not now.', 'error') end
+end
+
+local function talkTo(i)
+    if not refreshState() then return end
+    local c = CLUBS[i]
+
+    if state.ownClub then
+        say(c.leader, ('The president of %s. Ride safe, brother.'):format(state.ownClub))
+        return
+    end
+    if not state.bikeRegistered then
+        say(c.leader, 'No bike, no business. Come back when you\'re riding something with papers.')
+        return
+    end
+    if not state.hasVest then
+        say(c.leader, 'Who are you? No vest, no business. The Patch Maker in Vinewood sets up prospects.')
+        return
+    end
+
+    if i == DEACON_INDEX and state.joined then
+        testRideOffer()
+        return
+    end
+
+    if not state.visited[c.id] then
+        lib.alertDialog({
+            header = ('%s - %s'):format(c.leader, c.title),
+            content = c.dialog,
+            centered = true,
+            labels = { confirm = c.button },
+        })
+        local newState = lib.callback.await('gmc_story:visitClub', false, i)
+        if not newState then say(c.leader, 'Get closer.', 'error') return end
+        state = newState
+        if c.outcome == 'join' then
+            PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
+            lib.alertDialog({
+                header = 'Mission passed: Looking for a Home',
+                content = ('You\'re a **Hang-around** with %s now. **+%d club rep.**\n\n'
+                    .. 'Deacon: "Don\'t get comfortable. Talk to me again when you\'re ready to prove yourself."'):format(c.club, A.joinRep),
+                centered = true,
+            })
+        else
+            say('Objective', 'Not this club. The other clubhouses are on your map - try another party night.')
+        end
+        updateObjective()
+        return
+    end
+
+    if c.outcome == 'reject' then
+        say(c.leader, 'You again? I said get lost.')
+    elseif c.outcome == 'join' then
+        say(c.leader, 'Good to see you, hang-around.')
+    else
+        say(c.leader, 'Changed your mind? Ha. We\'ll be here.')
+    end
+end
+
+CreateThread(function()
+    while true do
+        local sleep = 500
+        local near = nil
+        if not mission then
+            local ped = PlayerPedId()
+            local pos = GetEntityCoords(ped)
+            for i, l in pairs(leaders) do
+                if DoesEntityExist(l.ped) and #(pos - GetEntityCoords(l.ped)) < 2.5 and not IsPedInAnyVehicle(ped, false) then
+                    near = i
+                    break
+                end
+            end
+        end
+        if near then
+            sleep = 0
+            setText(('[E] Talk to %s'):format(CLUBS[near].leader))
+            if IsControlJustReleased(0, 51) then
+                setText(nil)
+                talkTo(near)
+            end
+        elseif textShown and textShown:find('^%[E%] Talk to') then
+            setText(nil)
+        end
+        Wait(sleep)
+    end
+end)
+
+AddEventHandler('onResourceStop', function(res)
+    if res ~= GetCurrentResourceName() then return end
+    for i in pairs(leaders) do despawnLeader(i) end
+    despawnEarl()
+    clearM0Blips()
+    for _, b in ipairs(clubBlips) do removeBlip(b) end
+    cleanupRide(true)
+    removeBlip(objectiveBlip)
+    setText(nil)
+end)
+
+-- Clubhouses for other resources (cab destinations)
+exports('Clubhouses', function()
+    local list = {}
+    for _, c in ipairs(CLUBS) do
+        list[#list + 1] = { label = c.club .. ' clubhouse', coords = vector3(c.coords.x, c.coords.y, c.coords.z) }
+    end
+    return list
+end)

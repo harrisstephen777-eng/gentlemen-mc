@@ -1,0 +1,20 @@
+# Publish only the server's source. Everything else stays on this PC.
+/*
+!/.gitignore
+!/HANDOFF.md
+!/start-gentlemen-mc.bat
+!/disabled-resources/
+!/txData/
+/txData/*
+!/txData/ESX_Legacy.base/
+/txData/ESX_Legacy.base/*
+!/txData/ESX_Legacy.base/resources/
+!/txData/ESX_Legacy.base/server.cfg.example
+!/txData/ESX_Legacy.base/sql-import/
+
+# Secrets and runtime files - never commit
+server.cfg
+*.log
+*.key
+*.crt
+cache/

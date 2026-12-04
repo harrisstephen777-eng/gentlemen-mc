@@ -1,0 +1,81 @@
+#  ___ ___ __  __   _
+# | __/ __|\ \/ /  | |   ___ __ _ __ _ __ _  _
+# | _|\__ \ >  <   | |__/ -_) _` / _` / _| || |
+# |___|___/_/\_\   |____\___\__, \__,_\__|\_, |
+#                            |___/         |__/
+
+## You CAN edit the following:
+endpoint_add_tcp "0.0.0.0:30120"
+endpoint_add_udp "0.0.0.0:30120"
+sv_maxclients 48
+set steam_webApiKey "PUT_YOUR_STEAM_WEB_API_KEY_HERE"
+sets tags "default, esx, esx legacy, roleplay"
+
+## You MAY edit the following:
+sv_licenseKey "PUT_YOUR_CFX_LICENSE_KEY_HERE"
+sv_hostname "Gentlemen-MC | ESX Legacy"
+sets sv_projectName "Gentlemen-MC | ESX Legacy"
+sets sv_projectDesc "1% lifestyle, high-stakes urban RP - motorcycle clubs, crime, custom imports"
+sets locale "root-AQ"
+sv_endpointPrivacy true
+
+# Same build proven stable across an entire prior session on this machine -
+# 3095 keeps the client from getting stuck on the loading screen (a build
+# mismatch symptom learned the hard way on the previous server).
+sv_enforceGameBuild 3258 #mp2023_03 - Bottom Dollar Bounties (matches the game FiveM runs; was 3095)
+set resources_useSystemChat true
+set mysql_connection_string "mysql://root@localhost/es_extended?charset=utf8mb4"
+set mysql_ui true
+
+set onesync on # REQUIRED for ESX Legacy 1.7.5+
+
+# These resources will start by default.
+# "i cant use skin menu" - traced to es_extended actively detecting and
+# force-stopping resources it considers incompatible (see its own
+# `DoNotUse` table in server/main.lua): mapmanager and basic-gamemode were
+# both carried over unmodified from the old QBCore server.cfg, but ESX
+# explicitly conflicts with both (it manages spawning entirely on its own).
+# es_extended's forced StopResource + error() on basic-gamemode mid-boot is
+# the most likely reason the character-creation -> skin-menu chain broke.
+# Removed both - not needed for ESX; the GTA5 base map exists natively and
+# doesn't need a "map resource" the way the old CnR-style default gamemode
+# did.
+ensure chat
+ensure spawnmanager
+ensure sessionmanager
+ensure hardcap
+ensure baseevents
+
+## Add system admins
+add_principal group.admin group.user
+add_ace group.admin command allow # allow all commands
+add_ace group.admin command.quit deny # but don't allow quit
+add_ace resource.es_extended command.add_ace allow
+add_ace resource.es_extended command.add_principal allow
+add_ace resource.es_extended command.remove_principal allow
+add_ace resource.es_extended command.stop allow
+add_principal identifier.fivem:16350218 group.admin #stephen_harris
+
+## ESX Legacy - dependency order matters: oxmysql/ox_lib before ox_inventory
+## (declared dependencies in ox_inventory's own fxmanifest), ox_inventory
+## before es_extended (es_extended auto-detects ox_inventory via
+## GetResourceState at its own start, not a hard fxmanifest dependency, so
+## sequencing this way guarantees it isn't reported "missing").
+ensure oxmysql
+ensure ox_lib
+ensure ox_inventory
+# esx_lib MUST start before es_extended: es_extended loads @esx_lib/imports.lua,
+# which calls esx_lib exports. Started after it (alphabetical [core] order),
+# ESX crashed on the client ("No such export setValidCallback") and the
+# character never spawned - player just fell forever. Fixed 2026-12-03.
+ensure esx_lib
+ensure es_extended
+ensure [core]
+# Phone (NPWD) + voice chat it uses for calls. After ESX so ESX hands
+# players to the phone. F1 opens the phone.
+ensure pma-voice
+ensure npwd
+ensure [custom]
+
+# Remote console (lets Claude reload a resource without restarting the server)
+set rcon_password "CHOOSE_A_LONG_RANDOM_PASSWORD"

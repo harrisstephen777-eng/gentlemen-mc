@@ -1,0 +1,163 @@
+Config = {}
+
+-- TIME RULES (clock comes from gmc_time; day 0 = Sunday ... 6 = Saturday)
+-- Shops (Earl, City Hall, Paint & Spray) are open in daylight only.
+-- Each club parties on its own night - never two on the same night - and
+-- its leader can only be found at that party.
+Config.ShopHours = { open = 6, close = 20 }   -- 06:00 - 20:00
+Config.PartyHours = { start = 20, finish = 4 } -- 20:00 - 04:00 next morning
+
+function ShopsOpen(t)
+    return t ~= nil and t.hour >= Config.ShopHours.open and t.hour < Config.ShopHours.close
+end
+
+-- A party "on Thursday night" runs Thursday 20:00 to Friday 04:00.
+function IsPartyNight(club, t)
+    if not t or not club.night then return false end
+    if t.day == club.night and t.hour >= Config.PartyHours.start then return true end
+    if t.day == (club.night + 1) % 7 and t.hour < Config.PartyHours.finish then return true end
+    return false
+end
+
+-- MISSION 0 - "GETTING A RIDE"
+-- Get a motorcycle (buy one from Earl or steal one off the street), then
+-- register it: City Hall (legal, needs a bill of sale) or the paint & spray
+-- (new paint + plates, no questions asked).
+Config.Arc0 = {
+    intro = 'You can\'t ride with a club without a bike under you - and the clubs only come out at night.\n\n'
+        .. '**Get a bike before night falls (20:00).** Buy one at Earl\'s Used Bikes (the used car lot in Strawberry, by the Albany sign) - or **take one** off the street.\n\n'
+        .. 'Then get it **registered**: City Hall does it legal if you have a bill of sale. '
+        .. 'The paint & spray in La Mesa gives any bike new paint and plates, no questions asked.\n\n'
+        .. 'Earl, City Hall and the paint & spray are only open **06:00 - 20:00**. Type **/time** to check the clock.',
+
+    dealer = {
+        name = 'Earl', title = 'Earl\'s Used Bikes',
+        model = `s_m_m_autoshop_01`, scenario = 'WORLD_HUMAN_CLIPBOARD',
+        coords = vector4(-46.0, -1690.0, 29.4, 180.0), -- used car lot (pennant flags, Albany sign), Strawberry - checked in game
+        spawnOffset = vector3(0.0, 5.0, 0.0),             -- where a sold bike is parked (relative to Earl)
+        bikes = {
+            { model = `bagger`, label = 'Western Bagger', price = 7500, note = 'Old touring bike. Slow, but it runs.' },
+            { model = `hexer`, label = 'LCC Hexer', price = 11000, note = 'Classic chopper. Real biker\'s bike.' },
+            { model = `daemon`, label = 'Western Daemon', price = 14500, note = 'Club favorite. Loud and mean.' },
+        },
+    },
+
+    registration = {
+        cityhall = {
+            label = 'City Hall', fee = 150,
+            coords = vector3(-544.9, -204.4, 38.2), radius = 30.0, -- Rockford Hills
+            blip = { sprite = 419, colour = 0 },
+        },
+        spray = {
+            label = 'Paint & Spray', fee = 500,
+            coords = vector3(731.8, -1088.8, 22.2), radius = 12.0, -- La Mesa
+            blip = { sprite = 72, colour = 1 },
+            colours = { 0, 12, 27, 39, 64, 88, 111, 131, 147 },  -- random new paint
+        },
+    },
+}
+
+-- ARC 1 - "HANG-AROUND"
+-- The Patch Maker (Vinewood) gives you a blank vest if you want to prospect
+-- for a club - or sets you up with your own club. With the blank vest on, you
+-- can visit the five clubs of Los Santos (any order) on their party nights.
+-- Only one of them lives by a code worth wearing.
+-- All clubs and characters are original to this server.
+-- Coordinates: best known spots, ground height is found at runtime.
+Config.Arc1 = {
+    intro = 'You\'ve been riding alone too long. You need a family.\n\n'
+        .. 'Go see the **Patch Maker** in Vinewood (on your map). Tell him you want to prospect and he\'ll give you a **blank vest** - '
+        .. 'no club wears you yet. Or tell him you want to **start your own club**.\n\n'
+        .. 'No ride? Open the **phone** (D-pad Up > Phone) and **call a cab**.',
+    clubsIntro = 'Five motorcycle clubs run this city. Their **clubhouses are on your map**.\n\n'
+        .. 'Each club\'s leader is only at the clubhouse on that club\'s party night, **20:00 - 04:00**:\n'
+        .. '- Rust Devils MC: **Tuesday**\n- Iron Saints MC: **Thursday**\n- Black Vultures MC: **Friday**\n'
+        .. '- Gentlemen MC: **Saturday**\n- Coyote Kings MC: **Sunday**\n\n'
+        .. 'Wear your blank vest and go talk to them. Find one worth wearing a patch for.',
+    joinRep = 5,
+    clubhouseBlip = { sprite = 492, colour = 4, scale = 0.9 }, -- 492 = biker clubhouse icon
+    -- party-goers spawned around each leader on party night (vanilla peds)
+    partyCrowd = {
+        { model = `a_m_y_hippy_01`, scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(3.0, 2.0, 0.0) },
+        { model = `a_m_m_salton_01`, scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-2.5, 3.0, 0.0) },
+        { model = `a_f_y_hippie_01`, scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(1.0, 4.5, 0.0) },
+    },
+    partyBikes = { `bagger`, `hexer` },
+    clubs = {
+        {
+            id = 'rust_devils', night = 2, club = 'Rust Devils MC', leader = 'Mama Jo', title = 'President, Rust Devils MC',
+            model = `a_f_m_salton_01`, scenario = 'WORLD_HUMAN_SMOKING',
+            coords = vector4(722.0, -1072.0, 22.2, 180.0), -- behind the paint & spray, La Mesa (they run it)
+            bike = `zombiea`,
+            outcome = 'decline',
+            dialog = 'A gray-haired woman in a greasy cut looks at your blank vest and laughs.\n\n'
+                .. '"Prospect, huh? We run the paint shop. Half the bikes that roll in here got lifted off other riders - '
+                .. 'we strip \'em, paint \'em, sell \'em back. You\'d be stealing from bikers. Still interested?"\n\n'
+                .. '*A club that robs other riders. That\'s not a code.*',
+            button = 'Walk away',
+        },
+        {
+            id = 'iron_saints', night = 4, club = 'Iron Saints MC', leader = 'Rusty', title = 'President, Iron Saints MC',
+            model = `a_m_m_salton_02`, scenario = 'WORLD_HUMAN_DRINKING',
+            coords = vector4(127.9, -1298.5, 29.2, 210.0), -- strip club lot, Strawberry
+            bike = `hexer`,
+            outcome = 'reject',
+            dialog = 'A wiry old biker blocks your way before you get close.\n\n'
+                .. '"Blank vest. Cute. Saints don\'t take walk-ins - you get vouched for or you get lost."\n\n'
+                .. 'He spits on the ground. "Nobody here knows you. Beat it."',
+            button = 'Leave',
+        },
+        {
+            id = 'black_vultures', night = 5, club = 'Black Vultures MC', leader = 'Skeeter', title = 'Black Vultures MC',
+            model = `a_m_y_methhead_01`, scenario = 'WORLD_HUMAN_SMOKING_POT',
+            coords = vector4(-1200.0, -1570.0, 4.6, 120.0), -- Vespucci Beach
+            bike = `zombiea`,
+            outcome = 'decline',
+            dialog = 'Skeeter grins with half his teeth. "Fresh meat! Sure, you\'re in, no questions."\n\n'
+                .. '"First job\'s easy - we lean on the corner stores on Grove, take a cut, and anybody who don\'t pay gets their window busted. Old ladies pay the fastest."\n\n'
+                .. '*These guys have no code. They prey on their own neighborhood. This isn\'t what you\'re looking for.*',
+            button = 'Walk away',
+        },
+        {
+            id = 'coyote_kings', night = 0, club = 'Coyote Kings MC', leader = 'Bishop', title = 'President, Coyote Kings MC',
+            model = `a_m_m_og_boss_01`, scenario = 'WORLD_HUMAN_DRINKING',
+            coords = vector4(-1388.0, -586.0, 30.2, 30.0), -- Del Perro, by the club on the boulevard
+            bike = `daemon`,
+            outcome = 'reject',
+            dialog = 'A big man in a pressed cut hears you out, then shakes his head.\n\n'
+                .. '"You seem all right. But the Kings are full - twenty patches and we keep it that way. '
+                .. 'No prospects this year."\n\n'
+                .. '"Talk to the Gentlemen. Deacon\'s old school. He\'ll tell you straight."',
+            button = 'Thanks',
+        },
+        {
+            id = 'gentlemen', night = 6, club = 'Gentlemen MC', leader = 'Deacon', title = 'Road Captain, Gentlemen MC',
+            model = `a_m_m_hillbilly_01`, scenario = 'WORLD_HUMAN_SMOKING',
+            coords = vector4(982.0, -103.5, 74.8, 225.0), -- clubhouse, East Vinewood
+            bike = `daemon`,
+            outcome = 'join',
+            dialog = 'A heavy-set biker in a worn leather cut looks at your blank vest, then at you.\n\n'
+                .. '"Heard you\'ve been shopping around. Some clubs won\'t take a stranger. Some take anybody - and that\'s worse."\n\n'
+                .. '"Gentlemen MC runs on three things: **respect, loyalty, family.** We don\'t rob our own and we don\'t back down. '
+                .. 'You want in, you start at the bottom - a Hang-around. You show up, you listen, you earn it."',
+            button = 'I want in',
+        },
+    },
+}
+
+-- The club that takes you in (and gives Mission 2). Must match an id above.
+Config.JoinClubId = 'gentlemen'
+
+-- Mission 2 "The Test Ride" - given by Deacon (last club above) after joining.
+Config.TestRide = {
+    id = 'm2_test_ride',
+    bikeModel = `daemon`,                -- vanilla Western Daemon
+    plate = 'GMC TEST',
+    pickup = vector4(-337.4, -136.9, 39.0, 0.0), -- outside the custom shop in Burton
+    timeLimit = 8 * 60,                  -- seconds, pickup + ride back
+    minBodyHealth = 550,                 -- out of 1000: below this the bike is "wrecked"
+    minEngineHealth = 300,
+    deliverRadius = 8.0,
+    rewardRep = 10,
+    rewardMoney = 250,
+}

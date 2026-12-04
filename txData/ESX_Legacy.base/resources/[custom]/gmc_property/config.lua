@@ -1,0 +1,30 @@
+Config = {}
+
+Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+
+-- PUBLIC GARAGES: ride/drive up and press G to park; walk up and press G to take a vehicle out.
+Config.Garages = {
+    { id = 'legion', label = 'Legion Square Garage', point = vector3(213.8, -808.5, 31.0), spawn = vector4(229.7, -800.1, 30.6, 157.8) },
+}
+
+-- Vehicles left out when you log off (or wrecked) end up here.
+Config.Impound = {
+    label = 'Impound Lot', fee = 150,
+    point = vector3(409.6, -1623.2, 29.3),
+    spawn = vector4(401.9, -1647.4, 29.2, 323.3),
+}
+
+-- HOUSES: walk up to the door. Every house comes with a stash and a garage at the door.
+-- All use the same studio-apartment interior (each house is its own private copy).
+Config.Houses = {
+    { id = 'integrity',  label = 'Integrity Way Apartment',    door = vector3(-47.52, -585.86, 37.95),  price = 20000 },
+    { id = 'weazel',     label = 'Weazel Plaza Apartment',     door = vector3(-914.38, -455.19, 39.6),  price = 22000 },
+    { id = 'richards',   label = 'Richards Majestic Apartment', door = vector3(-936.36, -378.6, 38.96), price = 24000 },
+    { id = 'delperro',   label = 'Del Perro Heights Apartment', door = vector3(-1447.06, -537.84, 34.74), price = 28000 },
+}
+Config.MaxHouses = 1
+Config.Interior = { enter = vector4(261.46, -998.82, -99.0, 0.0), menuRadius = 3.0 }
+Config.Stash = { slots = 40, weight = 150000 }
+
+-- MC CLUBHOUSE: once the club's clubhouse is set (/gmcsetclubhouse), members get a garage there.
+Config.ClubhouseGarageMinRank = 0

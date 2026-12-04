@@ -1,0 +1,277 @@
+# Gentlemen-MC — FiveM Roleplay Server: What's Built (handoff summary)
+
+Updated 2026-12-04. Written so another developer or AI assistant can pick up the work.
+
+## 1. The project in one paragraph
+
+A single-player-first **FiveM (GTA V) roleplay server** built on **ESX Legacy**, telling an
+**outlaw motorcycle club (MC / 1%-er) story**. You arrive in Los Santos with nothing, see the
+**Patch Maker** (tattoo/patch shop), either prospect for one of **five motorcycle clubs** or start
+your **own club**, get a bike, and work your way up. Around that core there's a living city:
+a shared game clock with opening hours, cabs, legal jobs, crime, police/jail/hospital,
+property, tattoos, and street NPCs you can talk to. Every original club and character is
+made up for this server. Cartels were removed for now.
+
+**Hard rule: the player uses an Xbox controller only.** No mouse menus. Every menu is a
+D-pad menu, and every prompt shows controller buttons.
+
+## 2. Stack and where things live
+
+| Item | Value |
+|---|---|
+| Framework | ESX Legacy 1.14.0 (`es_extended`), OneSync on, max 48 players |
+| Libraries | `ox_lib` (callbacks, notify), `ox_inventory`, `oxmysql` |
+| Database | MariaDB 12.3, database `es_extended`, local root user |
+| Game build | `sv_enforceGameBuild 3258` (matches the b3258 exe FiveM runs) |
+| Voice / phone | `pma-voice`, `npwd` smartphone (mouse-only, so a controller phone menu replaces it day to day) |
+| Server folder | `C:\fivem-server` |
+| Resources | `C:\fivem-server\txData\ESX_Legacy.base\resources\` and custom code in `[custom]\` |
+| Config | `C:\fivem-server\txData\ESX_Legacy.base\server.cfg` (ensures `[core]`, then `[custom]` last) |
+| Start | `C:\fivem-server\start-gentlemen-mc.bat` (starts MariaDB + FXServer, logs to `server-live.log`) |
+| Join | open `fivem://connect/127.0.0.1:30120` (via Explorer, not directly) |
+| Turned off | `C:\fivem-server\disabled-resources\` → `syndicates`, `cartel_laundering` (old cartel stuff, kept but not loaded) |
+
+**Live editing:** rcon is enabled (password is in `server.cfg`; keep it there and don't paste it
+anywhere). Over rcon, `restart <resource>` hot-reloads one script without kicking the
+player. Client logs: `%LOCALAPPDATA%\FiveM\FiveM.app\logs\CitizenFX_log_*.log`.
+Most scripts print `[resource_name] ...` lines there for debugging.
+
+## 3. Controller conventions (follow these in new code)
+
+- **Interact:** control 51 = **D-pad Right** (E on keyboard). Some prompts are written as "[G]",
+  and `GMC.buttonText` converts them to the controller button.
+- **Menus:** never call ox_lib's NUI menus directly. `gmc_basics/util.lua` overrides
+  `lib.registerContext`, `lib.showContext`, `lib.alertDialog` and `lib.inputDialog` with native
+  D-pad menus. Use **`GMC.choose(title, {{label, value, description}}, desc)`** for a pick list.
+- **Main menu:** D-pad Up. It holds the Phone submenu (call or cancel a cab, clock, bank/cash,
+  smartphone).
+- **"Browsers"** (vests, tattoos, clothing): D-pad Left/Right = next, LB/RB = jump 10,
+  X = next color, A = choose/buy, B = back/cancel. Text is drawn on screen.
+- **Shared helpers** (`@gmc_basics/util.lua`):
+  - `GMC.notify`, `GMC.prompt`, `GMC.blip`, `GMC.removeBlip`
+  - `GMC.loadModel`, `GMC.groundZ`, `GMC.roadNode`, `GMC.randomRoadSpot`, `GMC.spawnVehicleOnRoad`
+  - `GMC.gameTime()` (the shared clock), `GMC.isMenuOpen`, `GMC.KEY`
+- **Shops are open 06:00–20:00 game time** unless configured otherwise.
+
+## 4. Custom resources (`resources/[custom]/`)
+
+### gmc_basics — shared foundation
+- Controller menu system and the ox_lib menu overrides.
+- Main menu (D-pad Up), ATMs (withdraw/deposit), and license granting.
+- Every other resource loads `util.lua`.
+
+### gmc_time — one clock for everyone
+- `GlobalState.gmcTime = {day, hour, minute}` (day 0 = Sunday).
+- Drives shop hours, party nights and the fence. `/time` shows it.
+
+### gmc_story — the main storyline
+- **Order of play:**
+  1. **Patch Maker first.** With no vest and no own club, the map routes you to him. The intro
+     says to call a cab if you have no ride.
+  2. **Get a bike** (Mission 0). Buy from **Earl's Used Bikes**, or steal one.
+     - Earl stands at the used-car lot in **Strawberry** (flags, "Albany" sign; `-46, -1690`).
+     - He sells 3 bikes: Western Bagger $7,500, LCC Hexer $11,000, Western Daemon $14,500.
+     - Then **register** it, either legally at City Hall ($150, needs the bill of sale) or at
+       the Paint & Spray in La Mesa ($500, new paint and plates, no questions).
+  3. **Visit the five clubs** (Arc 1, any order). You need a bike and the blank vest. Each
+     club's leader is only at the clubhouse on that club's **party night (20:00–04:00)**:
+
+     | Club | Party night | Location | Leader | Outcome |
+     |---|---|---|---|---|
+     | Rust Devils MC | Tuesday | La Mesa | Mama Jo | Declines: they rob other riders |
+     | Iron Saints MC | Thursday | Strawberry | Rusty | Rejects walk-ins |
+     | Black Vultures MC | Friday | Vespucci Beach | Skeeter | Declines: they prey on locals |
+     | Gentlemen MC | Saturday | East Vinewood | Deacon | **Takes you in** (`Config.JoinClubId`) |
+     | Coyote Kings MC | Sunday | Del Perro | Bishop | Full, points you to the Gentlemen |
+
+  4. **Mission 2 "The Test Ride"** (from Deacon). Pick up Deacon's bike in Burton and bring
+     it back undamaged within 8 minutes. Reward: +10 rep, $250.
+- **Map:** all 5 clubhouses always show (biker clubhouse icon 492). Visited clubs turn a
+  different color.
+- **Data:** progress is stored in the `gmc_story` table (`identifier`, `mission`), with keys
+  `a0_bike_registered`, `a1_blank_vest`, `a1_club_<id>`, `a1_m1_done`, `m2_test_ride`.
+- **Exports:** `GiveBlankVest(src)` (server), `Clubhouses()` (client).
+  Client event: `gmc_story:refresh`.
+- **Commands:** `/bike` marks your bike.
+
+### gmc_myclub — the Patch Maker and your own club
+- **The Patch Maker:**
+  - Model `u_m_y_tattoo_01`, at the **Blazing Tattoo** shop on Vinewood Blvd (`322.1, 180.5, 103.6`).
+  - Open 06:00–20:00.
+  - Never frozen. He alternates walking around the shop with working: smoking, clipboard,
+    phone, coffee.
+  - He greets you when you come in.
+- **His menu:**
+  - **Join a club.** He asks "are you sure?", then gives the blank vest. Every male character
+    automatically gets the checked starter outfit (`Config.StarterOutfit`):
+    - open black vest: torso 160
+    - black crew-neck tee: undershirt 0, color 2
+    - full arms: arms 15
+    - nothing at the neck
+
+    Female characters get a pick-it-yourself fitting (vest → shirt → arms), because their
+    outfit hasn't been checked yet.
+  - **Start my own club** ($5,000). Pick a name, one of 12 original center patches, and a color.
+  - **Get a tattoo** (opens gmc_tattoo).
+  - **Fix my vest and shirt.**
+  - Presidents of their own club get **Refit vest** and the tattoo option.
+- **Foot traffic in the shop:**
+  - People walk in from down the street, where you can't see them spawn. Up to 4 customers
+    at once, sometimes in pairs of friends.
+  - Browsers look at the flash on the walls, text, take photos, chat with friends and glance
+    at you.
+  - Some customers get tattooed: the Patch Maker goes over and works on them for 40–70
+    seconds. They admire the work, thank him and walk off.
+  - Passers-by walk past outside, and some stop at the window.
+  - Pulling a gun, aiming or hitting someone makes everyone flee.
+  - **Interrupting:** talk to him mid-tattoo and he says "Don't move, I'll be right back."
+    The customer waits impatiently, and he resumes when you're done.
+  - Settings: `Config.Customers`.
+- **Clothing stores** (14 standard GTA store locations, shirt icon on the map):
+  - Prospects who already have the blank vest can buy a **different blank vest** for $250.
+  - 6 vests with colors (X). Same black tee and arms underneath.
+  - Settings: `Config.VestShop`. The store coordinates are standard ones that haven't been
+    walked to in game yet.
+- **Your own club:**
+  - Recruit NPCs off the street.
+  - NPCs approach you asking to join.
+  - Members ride with you as an escort (max 3).
+  - `/myclub`.
+- **Exports:** `PatchMakerCoords()`.
+- **Console-only debug commands:**
+  - `gmcoutfit key=value …` (sets clothing on every player)
+  - `gmcmirror <sec>` (front camera)
+  - `gmccam x y z heading sec` (looks at a map spot)
+
+  They only work from the server console or rcon, and can be removed later.
+
+### gmc_tattoo — tattoos (sold by the Patch Maker)
+- Three sets:
+  - Biker (`mpbiker_overlays`)
+  - Classic (`multiplayer_overlays`)
+  - Beach (`mpbeach_overlays`)
+- Designs the game build doesn't have are filtered out.
+- **Browsing:** you preview each tattoo on your character (shirt off for male characters).
+  It's $350 each. Laser removal of all tattoos is $500.
+- Saved in the `gmc_tattoos` table and re-applied on load, respawn and model change.
+- **Export:** `OpenShop()`.
+
+### gmc_taxi — cabs
+- **Calling:** Phone → Call a cab, or `/cab`.
+- **Destinations:**
+  - your map waypoint
+  - the Patch Maker
+  - the 5 clubhouses
+  - Legion Square, Earl's, City Hall, Paint & Spray, Pillbox
+- Places within 150 m show as "(you are here)" and aren't driven to.
+- **Fare:** $25 base + $30 per km, computed on the server, paid from cash and then bank.
+- **Arrival:** the cab drives to you. If it takes longer than about 12 seconds, it shows up
+  around the corner.
+- **Getting in:** press **Y** (F on keyboard) or D-pad Right, and you take a back seat.
+- **The ride:**
+  - It drives to the destination, picks the curb spot when close, brakes and sets the
+    handbrake.
+  - You pay, step out, and the cab drives off.
+- **D-pad Right during the ride skips it:** the screen fades and you arrive.
+- **Exports:** `CallCab`, `CancelCab`, `HasCab`.
+
+### gmc_hours — closed means closed
+- Listed businesses have opening hours. If you walk into one while it's closed, the screen
+  fades and you're put back outside with "Closed. Opens at …".
+- Hours:
+  - Patch Maker: 6–20
+  - Ammu-Nation: 8–20
+  - Rob's Liquor: 6–2
+  - YouTool: 6–20
+  - 24/7 stores aren't listed, so they're always open.
+- **Export:** `IsOpen(label)`.
+
+### gmc_club — club ranks and clubhouse
+- **Ranks:** Hang-around → Prospect → Patched Member → Road Captain → Sergeant at Arms →
+  Vice President → President.
+- Rep system: 100 rep is needed to be patched.
+- **Clubhouse:** set with `/gmcsetclubhouse` (admin). The default is East Vinewood
+  (`982, -103.5, 74.8`).
+- Club stash for patched members and up. `/club` shows your standing.
+
+### gmc_crime — the outlaw side
+- **Store holdups:** gun out at the register; 2 wanted stars.
+- **Car break-ins:** lockpick a parked car.
+- **The fence** (night only, 20:00–05:00):
+  - Sells stolen goods.
+  - **Launders dirty money** (`black_money`): 45 seconds, 15% cut, the rest to your bank.
+- **Drug runs** (night only).
+- **Fleeca vault heist** (Legion Square) and **Vangelico jewelry heist** (Rockford Hills).
+
+### gmc_jobs — legal work
+- Job Center at City Hall.
+- Jobs: delivery, trucking, garbage, tow truck, roadside mechanic, fishing (Del Perro Pier).
+- `/quitjob`.
+
+### gmc_law — police and consequences
+- GTA's AI cops chase you.
+- **Surrender:** hold D-pad Down near a cop, or get cuffed if you stand still.
+- Per wanted star: $500 fine and 2 real minutes of jail at Bolingbroke. Arrest takes your guns.
+- **Going down:** you wake up at the nearest hospital (Pillbox, Sandy, Paleto) with a $300 bill.
+
+### gmc_property — vehicles and homes
+- **Garages:** park or take out with D-pad Right (Legion Square, plus others).
+- **Impound lot:** $150 fee.
+- **Houses:** 4 apartments, $20k–$28k, with a stash and garage each, using a shared
+  instanced interior. Max 1 house per player.
+- **Clubhouse garage** for members.
+
+### gmc_world — talk to anyone
+- Walk up to any street NPC to chat, ask directions (a list of key places), give money, rob,
+  scare them off, or recruit them into your own club.
+
+### gmc_safespawn
+- Rescues players who spawn off the map or fall through the world.
+
+### _debug
+- Temporary client-to-server debug relay. Remove when no longer needed.
+
+## 5. Database tables added by custom code
+- `gmc_story`
+- `gmc_myclubs` (with a `patch` column), `gmc_myclub_members`
+- `gmc_members`
+- `gmc_settings` (clubhouse location etc.)
+- `gmc_houses`
+- `gmc_jail`
+- `gmc_tattoos`
+- Clothing is saved in ESX's `users.skin` (skinchanger keys: `torso_1/2`, `tshirt_1/2`,
+  `arms/arms_2`, `chain_1/2`, …).
+
+## 6. Known issues and open items
+- **Not yet checked in game:**
+  - female vest outfit
+  - clothing-store coordinates
+  - clubhouse spots for the 5 clubs (best-known coordinates; ground height found at runtime)
+  - shop-customer spots inside the tattoo parlor (`Config.Customers`)
+  - whether gmc_hours detects the interior of every business
+- **The NPWD smartphone needs a mouse.** The controller Phone submenu covers cabs, clock and money.
+- **Crashes:**
+  - One game crash (access violation) happened about 20 seconds after an NPC used
+    `TaskWanderInArea`. That task was removed from the Patch Maker as a precaution; the cause
+    isn't proven.
+  - One crash was a GPU driver hang (`DXGI_ERROR_DEVICE_HUNG`) after sitting on character
+    select for about 2 hours. That's not a script problem.
+- **Recent fix:** Earl was wrongly placed in the Legion Square parking lot; he's now at the
+  Strawberry used-car lot.
+
+## 7. Ideas / next steps (not built yet)
+- Gentlemen MC story after the Test Ride: prospect missions, earning the patch, club
+  business and rival-club conflict.
+- Club cut / patch visuals for patched members (a vest with the club patch).
+- Checked female starter outfit.
+- Party-night atmosphere at each clubhouse: more crowd, music, bikes.
+- Bring the cartels back later as a separate storyline (the files are in `disabled-resources`).
+
+## 8. Working rules for whoever continues
+- **Controller only:** no mouse/NUI menus; use the `GMC.*` helpers.
+- **Keep it original:** clubs, characters and patches are made up for this server, so don't
+  copy other games' or shows' characters or logos.
+- **Check Lua syntax** before reloading. Be careful with apostrophes in single-quoted Lua strings.
+- **Reload one resource at a time** with rcon `restart <name>`, then check the client log for
+  `SCRIPT ERROR` or `Error parsing script`.
+- **Never copy the rcon password** out of `server.cfg`.
