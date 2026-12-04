@@ -80,6 +80,20 @@ RegisterCommand('time', function()
     })
 end, false)
 
+-- For the phone's calendar: tonight's party and the week's party nights.
+exports('Tonight', function()
+    local t = now()
+    local out = { party = 'No club party tonight.', shops = '', week = {} }
+    if not t then return out end
+    for _, c in ipairs(Config.Arc1.clubs) do
+        if IsPartyNight(c, t) or t.day == c.night then out.party = ('%s party tonight, 20:00-04:00.'):format(c.club) end
+        out.week[#out.week + 1] = { night = c.night, label = ('%s: %s'):format(GmcTime.Days[c.night], c.club) }
+    end
+    table.sort(out.week, function(a, b) return ((a.night - t.day) % 7) < ((b.night - t.day) % 7) end)
+    out.shops = ShopsOpen(t) and 'Shops open until 20:00' or 'Shops closed - open at 06:00'
+    return out
+end)
+
 local function refreshState()
     state = lib.callback.await('gmc_story:getState', false)
     return state

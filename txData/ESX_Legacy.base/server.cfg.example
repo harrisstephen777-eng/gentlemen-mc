@@ -74,7 +74,7 @@ ensure [core]
 # Phone (NPWD) + voice chat it uses for calls. After ESX so ESX hands
 # players to the phone. F1 opens the phone.
 ensure pma-voice
-ensure npwd
+# ensure npwd   # old touch-screen phone, replaced by gmc_phone (controller)
 ensure [custom]
 
 # Remote console (lets Claude reload a resource without restarting the server)

@@ -108,21 +108,10 @@ local function openMainMenu()
     if has('gmc_jobs', 'OnShift') then
         opts[#opts + 1] = { title = 'End my job shift', icon = 'briefcase', onSelect = function() ExecuteCommand('quitjob') end }
     end
-    opts[#opts + 1] = { title = 'Phone', description = 'Call a cab and more. Works with the controller.', icon = 'mobile', arrow = true, onSelect = function()
-        local p = {}
-        if started('gmc_taxi') then
-            local coming = exports.gmc_taxi:HasCab()
-            p[#p + 1] = { title = coming and 'Cancel my cab' or 'Call a cab', description = 'Downtown Cab Co. picks you up and drives you where you want. Pay cash or card.',
-                icon = 'taxi', onSelect = function() if coming then exports.gmc_taxi:CancelCab() else exports.gmc_taxi:CallCab() end end }
-        end
-        p[#p + 1] = { title = 'Clock & tonight\'s party', description = clock, icon = 'clock', onSelect = function() ExecuteCommand('time') end }
-        p[#p + 1] = { title = ('Bank: $%d   Cash: $%d'):format(bank, cash), icon = 'wallet', disabled = true }
-        if started('npwd') then
-            p[#p + 1] = { title = 'Smartphone (mouse + keyboard only)', description = 'The touch-screen phone (texts, contacts, Twitter). It needs a mouse - on a controller press Esc/Backspace on a keyboard to close it.', icon = 'mobile', onSelect = function() ExecuteCommand('phone') end }
-        end
-        lib.registerContext({ id = 'gmc_phone', title = 'Phone', menu = 'gmc_main_menu', options = p })
-        lib.showContext('gmc_phone')
-    end }
+    opts[#opts + 1] = { title = 'Phone', description = 'Cab, Maps, Bank and Calendar. D-pad to move, A to open, B to put it away.', icon = 'mobile',
+        onSelect = function()
+            if started('gmc_phone') then exports.gmc_phone:Open() else GMC.notify('Phone', 'Phone is off right now.', 'error') end
+        end }
     lib.registerContext({ id = 'gmc_main_menu', title = 'Gentlemen-MC  ' .. clock, options = opts })
     lib.showContext('gmc_main_menu')
 end

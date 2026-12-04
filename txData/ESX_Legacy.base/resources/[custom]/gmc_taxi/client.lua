@@ -237,41 +237,56 @@ local function ride()
     cleanup(true)
 end
 
+-- Where a cab can take you, with distance-based fare (or "you are here").
+local function destinations()
+    local list = places()
+    local here = GetEntityCoords(PlayerPedId())
+    for _, p in ipairs(list) do
+        local m = #(vector2(here.x, here.y) - vector2(p.coords.x, p.coords.y))
+        p.here = m < 150.0
+        p.fare = math.floor(Config.BaseFare + m / 1000.0 * Config.PerKm)
+        p.info = p.here and ('Only %d m away - walk it.'):format(math.floor(m)) or ('About $%d'):format(p.fare)
+    end
+    return list
+end
+
+-- Book a cab to one destination (from the phone or the menu).
+local function callCabTo(p)
+    if cab then
+        GMC.notify('Downtown Cab Co.', 'Your cab is already coming.', 'error')
+        return false
+    end
+    if IsPedInAnyVehicle(PlayerPedId(), false) then
+        GMC.notify('Downtown Cab Co.', 'Get off your ride first.', 'error')
+        return false
+    end
+    if p.here then
+        SetNewWaypoint(p.coords.x, p.coords.y)
+        GMC.notify('Downtown Cab Co.', ('You\'re already at %s - it\'s right here. We put it on your map.'):format(p.label), 'inform')
+        return false
+    end
+    local veh, driver, blip = spawnCab(GetEntityCoords(PlayerPedId()))
+    if not veh then
+        GMC.notify('Downtown Cab Co.', 'No cabs free right now. Try again in a minute.', 'error')
+        return false
+    end
+    cab = { veh = veh, driver = driver, blip = blip, dest = p.coords, label = p.label }
+    CreateThread(ride)
+    return true
+end
+
 local function callCab()
     if cab then
         GMC.notify('Downtown Cab Co.', 'Your cab is already coming.', 'error')
         return
     end
-    if IsPedInAnyVehicle(PlayerPedId(), false) then
-        GMC.notify('Downtown Cab Co.', 'Get off your ride first.', 'error')
-        return
-    end
-    local list = places()
+    local list = destinations()
     local choices = {}
-    local here = GetEntityCoords(PlayerPedId())
     for i, p in ipairs(list) do
-        local m = #(vector2(here.x, here.y) - vector2(p.coords.x, p.coords.y))
-        if m < 150.0 then
-            choices[i] = { label = p.label .. ' (you are here)', value = i, description = ('Only %d m away - walk it.'):format(math.floor(m)) }
-        else
-            choices[i] = { label = p.label, value = i, description = ('About $%d'):format(math.floor(Config.BaseFare + m / 1000.0 * Config.PerKm)) }
-        end
+        choices[i] = { label = p.here and (p.label .. ' (you are here)') or p.label, value = i, description = p.info }
     end
     local pick = GMC.choose('Call a cab - where to?', choices)
-    if not pick then return end
-    local p = list[pick]
-    if #(vector2(here.x, here.y) - vector2(p.coords.x, p.coords.y)) < 150.0 then
-        SetNewWaypoint(p.coords.x, p.coords.y)
-        GMC.notify('Downtown Cab Co.', ('You\'re already at %s - it\'s right here. We put it on your map.'):format(p.label), 'inform')
-        return
-    end
-    local veh, driver, blip = spawnCab(GetEntityCoords(PlayerPedId()))
-    if not veh then
-        GMC.notify('Downtown Cab Co.', 'No cabs free right now. Try again in a minute.', 'error')
-        return
-    end
-    cab = { veh = veh, driver = driver, blip = blip, dest = list[pick].coords, label = list[pick].label }
-    CreateThread(ride)
+    if pick then callCabTo(list[pick]) end
 end
 
 local function cancelCab()
@@ -287,6 +302,13 @@ end
 exports('CallCab', callCab)
 exports('CancelCab', cancelCab)
 exports('HasCab', function() return cab ~= nil end)
+-- for the phone: { {label, coords, here, fare, info} }, and book one of them
+exports('Destinations', function()
+    local out = {}
+    for i, p in ipairs(destinations()) do out[i] = { label = p.label, coords = p.coords, here = p.here, fare = p.fare, info = p.info } end
+    return out
+end)
+exports('CallCabTo', function(p) return callCabTo(p) end)
 RegisterCommand('cab', callCab, false)
 
 AddEventHandler('onResourceStop', function(res)
