@@ -6,6 +6,9 @@ for _, g in ipairs(C.Gangs) do GANG[g.id] = g end
 
 local function say(text, kind, title) GMC.notify(title or 'Gangs', text, kind or 'inform', 10000) end
 
+local feudFor = nil
+local tagged = {}            -- ped -> { key, role }  (people in a feud; their deaths are counted)
+
 local function gangState(id)
     if not S then return nil end
     for _, g in ipairs(S.gangs) do if g.id == id then return g end end
@@ -110,7 +113,10 @@ CreateThread(function()
         local nowIn = nil
         for _, g in ipairs(C.Gangs) do
             local d = #(p - g.center)
-            if d < g.radius + 90.0 then
+            local gst = gangState(g.id)
+            local quiet = gst and (gst.wiped or (gst.stance == 'enemy' and feudFor and feudFor('gang:' .. g.id)))
+            if quiet and hoods[g.id] then clearHood(g.id) end
+            if d < g.radius + 90.0 and not quiet then
                 if not hoods[g.id] then fillHood(g) end
             elseif d > g.radius + 140.0 and hoods[g.id] then
                 clearHood(g.id)
@@ -234,8 +240,9 @@ local _, CLUBREL = AddRelationshipGroup('GMC_GANGS_CLUB')
 local meeting = nil          -- { peds = {}, leader }
 local meetBlip = nil
 
-local function biker(at, heading)
+local function biker(at, heading, key)
     local list = C.Meeting.bikers
+    if key and key:sub(1, 5) == 'gang:' and GANG[key:sub(6)] then list = GANG[key:sub(6)].models end
     local m = list[math.random(#list)]
     if not GMC.loadModel(m) then return nil end
     local ped = CreatePed(4, m, at.x, at.y, at.z, heading or 0.0, false, true)
@@ -325,6 +332,7 @@ local function sitDown()
         end
         Wait(1500)
         attack(peds)
+        for _, p in ipairs(peds) do if p ~= nil then tagged[p] = { key = r.key, role = 'member' } end end
         say('Fight your way out!', 'error', sm.clubName)
     end
     releaseLater(peds)
@@ -332,7 +340,7 @@ local function sitDown()
 end
 
 -- a crew from a club you walked away from comes for you
-RegisterNetEvent('gmc_gangs:hit', function(clubName, n)
+RegisterNetEvent('gmc_gangs:hit', function(clubName, n, key)
     local ped = PlayerPedId()
     local here = GetEntityCoords(ped)
     local fwd = GetEntityForwardVector(ped)
@@ -340,8 +348,8 @@ RegisterNetEvent('gmc_gangs:hit', function(clubName, n)
     for i = 1, n or 3 do
         local base = vector3(here.x - fwd.x * 45.0 + math.random(-8, 8), here.y - fwd.y * 45.0 + math.random(-8, 8), here.z)
         local p = walkable(base, 6)
-        local b = p and biker(p, 0.0)
-        if b then peds[#peds + 1] = b end
+        local b = p and biker(p, 0.0, key)
+        if b then peds[#peds + 1] = b if key then tagged[b] = { key = key, role = 'member' } end end
     end
     PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
     say(('A text from an unknown number: "%s says hi." Watch your back.'):format(clubName), 'error', clubName)
@@ -384,6 +392,150 @@ CreateThread(function()
     end
 end)
 
+-- ------------------------------------------------------------------ feuds: they keep coming until every last one is dead
+local squads = {}            -- key -> { peds = {} }        (members defending their clubhouse / hood)
+local rebuilds = {}          -- key -> { peds = {}, leader } (the recruiter and the recruits)
+
+feudFor = function(key)
+    for _, f in ipairs(S and S.feuds or {}) do if f.key == key then return f end end
+end
+local function deadFor(key)
+    for _, d in ipairs(S and S.dead or {}) do if d.key == key then return d end end
+end
+
+local function alive(list)
+    local n = 0
+    for i = #list, 1, -1 do
+        if DoesEntityExist(list[i]) and not IsPedDeadOrDying(list[i], true) then n = n + 1 else table.remove(list, i) end
+    end
+    return n
+end
+
+local function fighter(key, at, role)
+    local p = walkable(at, role == 'member' and 35 or 15)
+    if not p then return nil end
+    local ped = biker(p, math.random(0, 359) + 0.0, key)
+    if not ped then return nil end
+    tagged[ped] = { key = key, role = role }
+    return ped
+end
+
+local function hostile(peds)
+    SetRelationshipBetweenGroups(5, CLUBREL, `PLAYER`)
+    SetRelationshipBetweenGroups(5, `PLAYER`, CLUBREL)
+    for i, p in ipairs(peds) do
+        if DoesEntityExist(p) and not IsPedInCombat(p, PlayerPedId()) then
+            if not HasPedGotWeapon(p, `WEAPON_PISTOL`, false) and not HasPedGotWeapon(p, `WEAPON_MICROSMG`, false) then
+                GiveWeaponToPed(p, i % 2 == 0 and `WEAPON_MICROSMG` or `WEAPON_PISTOL`, 250, false, true)
+            end
+            if #(GetEntityCoords(p) - GetEntityCoords(PlayerPedId())) < 60.0 then TaskCombatPed(p, PlayerPedId(), 0, 16)
+            else TaskWanderInArea(p, GetEntityCoords(p).x, GetEntityCoords(p).y, GetEntityCoords(p).z, 15.0, 2.0, 3.0) end
+        end
+    end
+end
+
+local function clearList(t)
+    for key, sq in pairs(t) do
+        for _, p in ipairs(sq.peds) do if DoesEntityExist(p) then DeleteEntity(p) tagged[p] = nil end end
+        t[key] = nil
+    end
+end
+
+-- deaths in a feud get counted
+CreateThread(function()
+    while true do
+        Wait(500)
+        local me = PlayerPedId()
+        for ped, t in pairs(tagged) do
+            if not DoesEntityExist(ped) then
+                tagged[ped] = nil
+            elseif IsPedDeadOrDying(ped, true) then
+                tagged[ped] = nil
+                local by = GetPedSourceOfDeath(ped)
+                if by == me or (IsPedInAnyVehicle(me, false) and by == GetVehiclePedIsIn(me, false)) then
+                    local r = lib.callback.await('gmc_gangs:feudKill', false, t.key, t.role)
+                    if r and t.role == 'member' then
+                        local f = feudFor(t.key)
+                        if f then f.left = r.left end
+                        if r.left == 0 then say('That was the last of them.', 'success')
+                        elseif r.left <= 5 or r.left % 5 == 0 then say(('%d left.'):format(r.left), 'warning') end
+                    elseif r then
+                        local d = deadFor(t.key)
+                        if d then d.recruits, d.leaderAlive, d.stage = r.recruits, r.leaderAlive, r.stage end
+                        if r.stage == 'gone' then say('It\'s over. Nobody is left to rebuild.', 'success')
+                        elseif t.role == 'leader' then say(('The recruiter is dead. %d recruits left - kill them before one steps up.'):format(r.recruits), 'warning')
+                        else say(('%d recruits left%s.'):format(r.recruits, r.leaderAlive and ' plus the recruiter' or ''), 'warning') end
+                    end
+                    if r and (r.left == 0 or r.stage) then refresh() end
+                end
+            end
+        end
+    end
+end)
+
+CreateThread(function()
+    while true do
+        Wait(2500)
+        local p = GetEntityCoords(PlayerPedId())
+        -- members defending their clubhouse / hood, as many as are left (a few at a time)
+        for _, f in ipairs(S and S.feuds or {}) do
+            if f.at and (f.left or 0) > 0 then
+                local at = vector3(f.at.x, f.at.y, f.at.z)
+                local d = #(p - at)
+                local sq = squads[f.key]
+                if d < 160.0 then
+                    if not sq then sq = { peds = {} } squads[f.key] = sq end
+                    local want = math.min(C.Feud.onScene, f.left)
+                    local n = alive(sq.peds)
+                    for _ = n + 1, want do
+                        local ped = fighter(f.key, at, 'member')
+                        if ped then sq.peds[#sq.peds + 1] = ped end
+                    end
+                    hostile(sq.peds)
+                elseif d > 240.0 and sq then
+                    for _, ped in ipairs(sq.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
+                    squads[f.key] = nil
+                end
+            end
+        end
+        for key, sq in pairs(squads) do
+            local f = feudFor(key)
+            if not f or (f.left or 0) <= 0 then
+                for _, ped in ipairs(sq.peds) do if DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) tagged[ped] = nil end end
+                squads[key] = nil
+            end
+        end
+        -- somebody rebuilding a crew you wiped out
+        for _, dd in ipairs(S and S.dead or {}) do
+            if dd.stage == 'rebuilding' and dd.at then
+                local at = vector3(dd.at.x, dd.at.y, dd.at.z)
+                local d = #(p - at)
+                local rb = rebuilds[dd.key]
+                if d < 160.0 then
+                    if not rb then
+                        rb = { peds = {} }
+                        rebuilds[dd.key] = rb
+                        if dd.leaderAlive then rb.leader = fighter(dd.key, at, 'leader') if rb.leader then rb.peds[#rb.peds + 1] = rb.leader end end
+                        for _ = 1, dd.recruits do local ped = fighter(dd.key, at, 'recruit') if ped then rb.peds[#rb.peds + 1] = ped end end
+                    end
+                    alive(rb.peds)
+                    hostile(rb.peds)
+                elseif d > 240.0 and rb then
+                    for _, ped in ipairs(rb.peds) do if DoesEntityExist(ped) then DeleteEntity(ped) tagged[ped] = nil end end
+                    rebuilds[dd.key] = nil
+                end
+            end
+        end
+        for key, rb in pairs(rebuilds) do
+            local dd = deadFor(key)
+            if not dd or dd.stage ~= 'rebuilding' then
+                for _, ped in ipairs(rb.peds) do if DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) tagged[ped] = nil end end
+                rebuilds[key] = nil
+            end
+        end
+    end
+end)
+
 -- ------------------------------------------------------------------ phone "Gangs" app
 exports('PhoneRows', function()
     refresh()
@@ -400,8 +552,17 @@ exports('PhoneRows', function()
     if S.myGang then
         rows[#rows + 1] = { label = ('Your set: %s'):format(GANG[S.myGang].name), id = 'leave', info = 'Select to leave the gang.' }
     end
-    for _, name in ipairs(S.marked or {}) do
-        rows[#rows + 1] = { label = ('Wanted dead by %s'):format(name), info = 'You walked away from them. They send people.', dim = true }
+    for _, f in ipairs(S.feuds or {}) do
+        rows[#rows + 1] = { label = ('! Wanted dead by the %s'):format(f.name), id = 'place:' .. f.key,
+            info = ('%d of them left. No peace - kill every last one. Select for a route to their %s.'):format(f.left or 0, f.gang and 'hood' or 'clubhouse') }
+    end
+    for _, d in ipairs(S.dead or {}) do
+        if d.stage == 'rebuilding' then
+            rows[#rows + 1] = { label = ('! %s: rebuilding'):format(d.name), id = 'place:' .. d.key,
+                info = ('%s%s has %d of %d recruits. Kill them all first or they come back for you.'):format(d.leader, d.leaderAlive and '' or ' (dead) -', d.recruits, S.rebuildAt) }
+        else
+            rows[#rows + 1] = { label = ('%s: finished'):format(d.name), info = 'Wiped out, and nobody is left to rebuild.', dim = true }
+        end
     end
     if not S.club and not S.myGang then
         rows[#rows + 1] = { label = 'Gangs buy from clubs', info = 'They won\'t deal with you until you ride with a club.' }
@@ -414,7 +575,8 @@ exports('PhoneRows', function()
     for _, st in ipairs(S.gangs) do
         local g = GANG[st.id]
         local mine
-        if st.member then mine = 'YOUR SET'
+        if st.wiped then mine = 'WIPED OUT'
+        elseif st.member then mine = 'YOUR SET'
         elseif S.club then mine = ({ ally = 'ALLY of your club', enemy = 'ENEMY of your club' })[st.stance] or ('Club loyalty %d'):format(st.mine)
         else mine = g.hood end
         local side = (' - your standing %d'):format(st.rep)
@@ -433,6 +595,12 @@ exports('PhoneSelect', function(id)
         say('Route set to the clubhouse. Come alone.', 'warning', S.summons.clubName)
         return
     end
+    local pk = id:match('^place:(.+)$')
+    if pk then
+        local f = feudFor(pk) or deadFor(pk)
+        if f and f.at then SetNewWaypoint(f.at.x, f.at.y) say('Route set. Bring a lot of ammo.', 'warning', f.name) end
+        return
+    end
     if id == 'leave' then
         local yes = GMC.choose('Leave your gang?', { { label = 'Yes, I\'m done', value = true, description = 'They won\'t forget it.' }, { label = 'No', value = false } })
         if yes then local ok, msg = lib.callback.await('gmc_gangs:leaveGang', false) say(msg, ok and 'warning' or 'error') refresh() end
@@ -449,5 +617,7 @@ AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     for id in pairs(hoods) do clearHood(id) end
     clearMeeting()
+    clearList(squads)
+    clearList(rebuilds)
     if meetBlip then RemoveBlip(meetBlip) end
 end)

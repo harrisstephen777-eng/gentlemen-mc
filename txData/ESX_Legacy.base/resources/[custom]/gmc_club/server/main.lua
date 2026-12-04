@@ -296,3 +296,6 @@ lib.addCommand('gmcaddrep', {
     local msg = ok and 'Rep updated.' or 'They are not in a club.'
     if source > 0 then TriggerClientEvent('gmc_basics:notify', source, { title = 'Clubs', description = msg, type = ok and 'success' or 'error' }) else print(msg) end
 end)
+
+-- gmc_gangs: where a club's clubhouse is
+exports('ClubhouseOf', function(clubId) return clubhouseOf(clubId) end)

@@ -80,12 +80,12 @@ MySQL.ready(function()
     local saved = MySQL.scalar.await('SELECT setting_value FROM gmc_settings WHERE setting_key = ?', { 'turf' })
     turf = saved and json.decode(saved) or npcTurf()
     if turf.clubKey == 'gentlemen' then turf = npcTurf() end
-    if turf.kind == 'npc' then turf.members = math.max(turf.members or 0, CW.homeMembers) end
+    if turf.kind == 'npc' and not (W and W.wiped and W.wiped[HOME.id]) then turf.members = math.max(turf.members or 0, CW.homeMembers) end
     turf.stock = turf.stock or freshStock()
     save()
     local savedW = MySQL.scalar.await('SELECT setting_value FROM gmc_settings WHERE setting_key = ?', { 'turf_world' })
     W = savedW and json.decode(savedW) or newWorld(now().abs)
-    W.own, W.sit = W.own or {}, W.sit or {}
+    W.own, W.sit, W.wiped = W.own or {}, W.sit or {}, W.wiped or {}
     for _, c in ipairs(C.Clubs) do
         W.clubs[c.id] = W.clubs[c.id] or { members = rnd(CW.startMembers), stance = 'neutral', lastSit = W.lastDay }
     end
@@ -408,7 +408,7 @@ exports('Participated', function(src, partyClubId)
     for _, c in ipairs(C.Clubs) do
         local need = C.Join.minStanding[c.id] or C.Join.minStanding.default
         local s = st[c.id] and st[c.id].standing or 0
-        if s >= need then pool[#pool + 1] = { id = c.id, w = s, s = s, need = need } total = total + s end
+        if s >= need and not W.wiped[c.id] then pool[#pool + 1] = { id = c.id, w = s, s = s, need = need } total = total + s end
     end
     if total <= 0 then return end
     local roll, pick = math.random() * total, nil
@@ -425,7 +425,7 @@ local function maybeGrimInvite(src)
     local club = clubOf(src)
     if not club or club.own or club.key == HOME.id or not club.officer then return end
     local s = standings(xPlayer.identifier)[HOME.id]
-    if not s or s.standing < C.Join.grimStanding then return end
+    if not s or s.standing < C.Join.grimStanding or W.wiped[HOME.id] then return end
     if math.random() < C.Join.grimChance then offerInvite(src, xPlayer.identifier, HOME.id, false) end
 end
 
@@ -632,10 +632,14 @@ end
 local function dailyTick(day)
     -- clubs grow (or don't)
     for id, wc in pairs(W.clubs) do
-        if id ~= dominantKey() then wc.members = math.min(CW.maxMembers, wc.members + rnd(CW.growth)) end
+        if id ~= dominantKey() and not W.wiped[id] then wc.members = math.min(CW.maxMembers, wc.members + rnd(CW.growth)) end
     end
     if turf.kind == 'npc' then
-        turf.members = math.max(CW.homeMin, math.min(CW.homeMembers + 10, (turf.members or 0) + CW.homeRecover))
+        if not W.wiped[HOME.id] then
+            local n = (turf.members or 0) + CW.homeRecover
+            if n >= 20 then n = math.max(CW.homeMin, n) end -- a rebuilt club grows back slowly at first
+            turf.members = math.min(CW.homeMembers + 10, n)
+        end
         -- the cartel's boats come in... most days
         if math.random() < C.NpcShipment.chance then
             for item, r in pairs(C.NpcShipment) do
@@ -661,7 +665,7 @@ local function dailyTick(day)
     end
     -- big clubs get a sit-down with the dominant club
     for id, wc in pairs(W.clubs) do
-        if id ~= dominantKey() and wc.members >= CW.sitDownAt and wc.stance ~= 'enemy' and wc.stance ~= 'patched'
+        if id ~= dominantKey() and not W.wiped[id] and wc.members >= CW.sitDownAt and wc.stance ~= 'enemy' and wc.stance ~= 'patched'
             and day - (wc.lastSit or 0) >= CW.sitDownEveryDays and math.random() < CW.sitDownChance then
             sitDownNpc(id)
         end
@@ -798,4 +802,20 @@ exports('ClubNames', function()
     for _, c in ipairs(C.Clubs) do out[c.id] = c.name end
     out[HOME.id] = HOME.name
     return out
+end)
+
+-- gmc_gangs: wiping a club out (and it rebuilding)
+exports('ClubMembers', function(id)
+    if id == HOME.id then return turf.kind == 'npc' and (turf.members or 0) or 0 end
+    return W.clubs[id] and W.clubs[id].members or 0
+end)
+exports('SetClubMembers', function(id, n, wiped)
+    W.wiped[id] = wiped or nil
+    if id == HOME.id then
+        if turf.kind == 'npc' then turf.members = n save() end
+    elseif W.clubs[id] then
+        W.clubs[id].members = n
+        if wiped then W.clubs[id].stance = 'neutral' end
+    end
+    saveWorld()
 end)

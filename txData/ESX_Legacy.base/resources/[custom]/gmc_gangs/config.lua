@@ -60,3 +60,18 @@ Config.Meeting = {
     hitPerDay = 0.45,                -- x violence: chance per game day they send a crew after you
     bikers = { `g_m_y_lost_01`, `g_m_y_lost_02`, `g_m_y_lost_03` },
 }
+
+-- Once a club or a gang wants you dead, there's no peace: the only way out is to kill every
+-- last member. Then somebody starts recruiting to rebuild it. Kill the recruiter and every
+-- recruit before they reach `rebuildAt` and it's finished for good. If they reach it, the new
+-- crew takes up the old one's mission - killing you.
+Config.Feud = {
+    gangMarkAt = -40,                -- your standing with a gang this low: they want you dead
+    gangViolence = 0.6,              -- how often a gang that wants you dead sends people
+    gangSize = { 18, 30 },           -- members per gang (clubs' sizes come from gmc_turf)
+    onScene = 8,                     -- most of them on their feet at once (more keep coming)
+    rebuildAt = 10,                  -- recruits needed to bring it back
+    recruitEveryHours = 3,           -- game hours per new recruit (while the recruiter lives)
+    stepUpHours = 24,                -- recruiter dead but recruits left: one of them steps up after this
+    leaders = { 'Knuckles', 'Smoke', 'Lefty', 'Junior', 'Dutch', 'Bones', 'Preacher', 'Ace', 'Tank', 'Shadow', 'Rook', 'Cutter' },
+}

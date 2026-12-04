@@ -308,3 +308,9 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - Fixed cast of 12 undercover cops (`Config.Cops`): same name, model and seeded clothes forever. Each game day (`GlobalState.gmcUndercover`) they get a new street spot and maybe a disguise piece (hat / glasses / different top). Random street buyers are never cops now (the per-item `undercover` odds in gmc_turf were removed).
 - Every person you can sell to has a name (prompt "Offer product to <name>"); cops keep theirs. Selling to a cop: lose that product, 3 stars, and the cop is listed under phone > Clubs as a face you know.
 - Console: `gmcuc` (today's posts), `gmcuc shuffle`.
+
+## Feuds (gmc_gangs, 2026-12-04)
+- A club (`G.marked[id][clubId]`) or gang (`G.marked[id]['gang:<id>']`, set when your standing with it drops to -40) that wants you dead never forgives. The only end is killing every member: gang sizes in `G.size`, club sizes from gmc_turf (`ClubMembers` / `SetClubMembers`, `W.wiped` stops growth, sit-downs, invites).
+- Members defend their clubhouse/hood up to 8 at a time and refill from the remaining count; hit crews and sit-down killers count too (client tags peds, reports kills via `gmc_gangs:feudKill`).
+- At 0 the feud ends (`G.dead[key]`): a recruiter starts rebuilding (+1 recruit / 3 game hours). Kill the recruiter and every recruit before 10 -> finished for good. Recruiter dead with recruits left -> one steps up after 24 game hours. At 10 the club/gang returns with 10 members and re-marks everyone who had the feud.
+- Console: `gmcgangs feud <key> | unfeud <key> | size <key> <n> | grow <key>`.
