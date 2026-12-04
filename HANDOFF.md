@@ -275,3 +275,9 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - **Reload one resource at a time** with rcon `restart <name>`, then check the client log for
   `SCRIPT ERROR` or `Error parsing script`.
 - **Never copy the rcon password** out of `server.cfg`.
+
+## Added 2026-12-04 (later)
+- **gmc_phone** - controller phone (no NUI): Cab, Maps, Bank, Calendar, Clubs apps. Console test: `gmcphone [1-5|close|test]`.
+- **gmc_cityhall** - City Hall clerk (Rockford Hills): driver's license (3-question test, `drive` + `drive_bike`), gun license (`weapon`, needs ID + not wanted), vehicle registration. Everything bought from Earl gets a 24-game-hour temporary tag (`gmc_vehicle_papers`); expired tags -> police pull-overs (`Config.PullOver`) -> tow to the impound, which won't release unregistered vehicles. Console: `gmcpullover`.
+- **Calendar** (gmc_time/shared.lua): `t.abs` = game day number, 365-day game year (~12 real days), 12 holidays. On every holiday night ALL clubs party (bigger crowds). `gmc_party_log` records attended parties; the phone shows attended/missed.
+- **gmc_turf** - the dominant club (starts as the original Grim Wardens MC) holds the compound (La Puerta scrapyard). Only its quartermaster sells drugs (weed/meth/coke) and untraceable guns; product lives in `gmc_turf_stock` (not ox items). Sell with D-pad Left next to a stranger (undercover cop chance) or to the crowd/club at a party (club prices, raises standing). Take the compound: declare war in the yard, kill the defenders, hold the door. Holding it: raids by every club that isn't your ally (`Config.Raids`), guards, a daily cut. Alliances: standing (parties +5, deals) -> propose at their party. Console: `gmcturf [raid|reset]`.

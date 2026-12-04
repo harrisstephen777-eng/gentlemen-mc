@@ -12,6 +12,7 @@ local APPS = {
     { id = 'maps',     label = 'Maps',     glyph = 'GPS',  color = { 38, 132, 255 },  fg = { 255, 255, 255 } },
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
+    { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
 }
 local COLS = 3
 
@@ -149,21 +150,45 @@ local function openApp(a)
         }
         info = 'Take out or put in cash at any ATM (D-pad Right at the machine).'
     elseif a.id == 'calendar' then
-        local t = { party = 'No club party tonight.', shops = '', week = {} }
+        local t = { party = 'No club party tonight.', shops = '', week = {}, history = {} }
         if GetResourceState('gmc_story') == 'started' then
             local ok, r = pcall(function() return exports.gmc_story:Tonight() end)
             if ok and r then t = r else print('[gmc_phone] calendar: ' .. tostring(r)) end
         end
-        rows[#rows + 1] = { label = 'Tonight', info = t.party, big = true }
+        if t.date then rows[#rows + 1] = { label = 'Today', info = t.date, big = true } end
+        rows[#rows + 1] = { label = 'Tonight', info = t.party }
+        if t.nextHoliday then rows[#rows + 1] = { label = 'Next holiday (every club parties)', info = t.nextHoliday } end
         if t.shops ~= '' then rows[#rows + 1] = { label = 'Shops', info = t.shops } end
         for _, w in ipairs(t.week) do
             local d, club = w.label:match('^(.-): (.+)$')
             rows[#rows + 1] = { label = (d or 'Party') .. ' party', info = club or w.label }
         end
-        info = 'Club parties run 20:00 - 04:00. Earl, City Hall and the shops open 06:00 - 20:00.'
+        if t.history and #t.history > 0 then
+            local went = 0
+            for _, h in ipairs(t.history) do if h.status == 'attended' then went = went + 1 end end
+            rows[#rows + 1] = { label = 'Past parties', info = ('Went to %d of the last %d'):format(went, #t.history), big = true }
+            for _, h in ipairs(t.history) do
+                local mark = ({ attended = 'WENT', missed = 'MISSED', tonight = 'TONIGHT' })[h.status] or h.status
+                rows[#rows + 1] = { label = ('%s  -  %s'):format(mark, h.club),
+                    info = h.date .. (h.holiday and ('  (' .. h.holiday .. ')') or ''), dim = h.status == 'missed' }
+            end
+        end
+        info = 'Scroll with the D-pad. A party counts once you hang out there a while.'
+    elseif a.id == 'clubs' then
+        if GetResourceState('gmc_turf') == 'started' then
+            local ok, r = pcall(function() return exports.gmc_turf:PhoneRows() end)
+            if ok and r then
+                for _, row in ipairs(r) do
+                    local id = row.id
+                    rows[#rows + 1] = { label = row.label, info = row.info, dim = row.dim,
+                        act = id and function() exports.gmc_turf:PhoneSelect(id) end or nil }
+                end
+            end
+        end
+        info = 'Who runs the city, your stash, and where you stand with each club.'
     end
     app = { id = a.id, title = a.label, color = a.color, fg = a.fg, rows = rows, sel = 1, top = 1, info = info,
-        pickable = a.id == 'cab' or a.id == 'maps' }
+        pickable = a.id == 'cab' or a.id == 'maps' or a.id == 'calendar' or a.id == 'clubs' }
     sound('Menu_Accept')
 end
 
@@ -270,12 +295,14 @@ local function draw()
         if sel then rect(CX, y + rowH / 2, SW - 0.02 / aspect, rowH - 0.004, app.color) end
         local main = sel and app.fg or (r.dim and { 150, 150, 150 } or { 20, 20, 24 })
         local sub = sel and app.fg or { 120, 120, 128 }
+        -- one line per row: long text is cut here and shown in full at the bottom when selected
+        local function fit(str, n) str = tostring(str or '') return #str > n and (str:sub(1, n - 3) .. '...') or str end
         if r.big then
             text(r.label, lx, y + 0.005, 0.3, { 120, 120, 128 })
-            text(r.info, lx, y + 0.019, 0.46, { 20, 20, 24 }, nil, 4, lx, rx)
+            text(fit(r.info, 30), lx, y + 0.019, 0.46, { 20, 20, 24 })
         else
-            text(r.label, lx, y + 0.006, 0.38, main)
-            text(r.info, lx, y + 0.027, 0.29, sub)
+            text(fit(r.label, 40), lx, y + 0.006, 0.38, main)
+            text(fit(r.info, 50), lx, y + 0.027, 0.29, sub)
         end
         rect(CX, y + rowH, SW - 0.03 / aspect, 0.0012, { 220, 220, 226 })
         y = y + rowH
@@ -283,8 +310,11 @@ local function draw()
     if n > maxRows then
         text(('%d / %d'):format(app.sel, n), rx, y + 0.002, 0.26, { 140, 140, 140 }, 'r')
     end
-    if app.info then
-        text(app.info, lx, SY1 - infoH + 0.004, 0.27, { 100, 100, 108 }, nil, 4, lx, rx)
+    local selRow = app.pickable and app.rows[app.sel]
+    local bottom = app.info
+    if selRow and selRow.info and (#tostring(selRow.info) > 50 or (selRow.big and #tostring(selRow.info) > 30)) then bottom = selRow.info end
+    if bottom then
+        text(bottom, lx, SY1 - infoH + 0.004, 0.27, { 100, 100, 108 }, nil, 4, lx, rx)
     end
     text(app.pickable and 'A select     B back' or 'B back', CX, SY1 - 0.026, 0.27, { 120, 120, 128 }, 'c')
 end

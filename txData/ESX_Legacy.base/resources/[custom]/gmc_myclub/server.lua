@@ -232,7 +232,7 @@ end)
 
 RegisterCommand('gmccam', function(src, args)
     if src ~= 0 then return end
-    TriggerClientEvent('gmc_myclub:cam', -1, tonumber(args[1]), tonumber(args[2]), tonumber(args[3]), tonumber(args[4]) or 0.0, tonumber(args[5]) or 5)
+    TriggerClientEvent('gmc_myclub:cam', -1, tonumber(args[1]), tonumber(args[2]), tonumber(args[3]), tonumber(args[4]) or 0.0, tonumber(args[5]) or 5, tonumber(args[6]))
 end, true)
 
 RegisterCommand('gmcprobe', function(src, args)

@@ -273,3 +273,76 @@ end)
 AddEventHandler('playerDropped', function()
     active[source] = nil
 end)
+
+-- Party attendance (phone calendar) ----------------------------------------
+-- A party counts as attended once you've hung out at that clubhouse for a
+-- while during it. Every party since your first day on the calendar that you
+-- didn't show up to counts as missed.
+
+MySQL.ready(function()
+    MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_party_log (
+        identifier VARCHAR(60) NOT NULL,
+        club_id VARCHAR(30) NOT NULL,
+        party_day INT NOT NULL,
+        PRIMARY KEY (identifier, club_id, party_day)
+    )]])
+    MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_party_start (
+        identifier VARCHAR(60) NOT NULL PRIMARY KEY,
+        first_day INT NOT NULL
+    )]])
+end)
+
+local function firstDay(identifier, today)
+    local d = MySQL.scalar.await('SELECT first_day FROM gmc_party_start WHERE identifier = ?', { identifier })
+    if d then return d end
+    MySQL.insert.await('INSERT IGNORE INTO gmc_party_start (identifier, first_day) VALUES (?, ?)', { identifier, today })
+    return today
+end
+
+lib.callback.register('gmc_story:attend', function(src, index)
+    local identifier = identifierOf(src)
+    local club = A.clubs[index]
+    local t = gameTime()
+    if not identifier or not club or not IsPartyNight(club, t) then return false end
+    if not near(src, club.coords, 60.0) then return false end
+    local pd = GmcTime.PartyDay(t)
+    -- update.await returns the rows changed: 0 = already counted for this party
+    local changed = MySQL.update.await('INSERT IGNORE INTO gmc_party_log (identifier, club_id, party_day) VALUES (?, ?, ?)',
+        { identifier, club.id, pd })
+    firstDay(identifier, t.abs)
+    if (changed or 0) > 0 then
+        pcall(function() exports.gmc_turf:AddStanding(identifier, club.id, 5) end)
+        return true, true
+    end
+    return true, false
+end)
+
+-- Last parties (newest first): { day, date, club, holiday, status = attended | missed | tonight }
+lib.callback.register('gmc_story:partyHistory', function(src, limit)
+    local identifier = identifierOf(src)
+    local t = gameTime()
+    if not identifier or not t or not t.abs then return {} end
+    local start = firstDay(identifier, t.abs)
+    local went = {}
+    for _, r in ipairs(MySQL.query.await('SELECT club_id, party_day FROM gmc_party_log WHERE identifier = ? AND party_day >= ?',
+        { identifier, t.abs - 30 }) or {}) do
+        went[r.club_id .. ':' .. r.party_day] = true
+    end
+    local current = GmcTime.PartyDay(t)
+    local out = {}
+    limit = math.min(tonumber(limit) or 12, 40)
+    for d = t.abs, math.max(start, t.abs - 30), -1 do
+        local holiday = GmcTime.HolidayOn(d)
+        -- a party that hasn't started yet tonight isn't history
+        if d < t.abs or current == d then
+            for _, c in ipairs(A.clubs) do
+                if holiday or d % 7 == c.night then
+                    local status = went[c.id .. ':' .. d] and 'attended' or (current == d and 'tonight' or 'missed')
+                    out[#out + 1] = { day = d, date = GmcTime.FormatDate(d), club = c.club, holiday = holiday, status = status }
+                    if #out >= limit then return out end
+                end
+            end
+        end
+    end
+    return out
+end)

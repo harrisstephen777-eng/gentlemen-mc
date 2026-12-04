@@ -83,14 +83,32 @@ end, false)
 -- For the phone's calendar: tonight's party and the week's party nights.
 exports('Tonight', function()
     local t = now()
-    local out = { party = 'No club party tonight.', shops = '', week = {} }
+    local out = { party = 'No club party tonight.', shops = '', week = {}, history = {} }
     if not t then return out end
+    -- tonight = the party running now, or the one starting this evening
+    local pd = GmcTime.PartyDay(t) or (t.abs and t.hour >= GmcTime.PartyEnd and t.abs)
+    local holiday = pd and GmcTime.HolidayOn(pd)
+    if holiday then
+        out.party = ('%s! Every club is partying tonight, 20:00-04:00.'):format(holiday)
+    else
+        for _, c in ipairs(Config.Arc1.clubs) do
+            if IsPartyNight(c, t) or t.day == c.night then out.party = ('%s party tonight, 20:00-04:00.'):format(c.club) end
+        end
+    end
     for _, c in ipairs(Config.Arc1.clubs) do
-        if IsPartyNight(c, t) or t.day == c.night then out.party = ('%s party tonight, 20:00-04:00.'):format(c.club) end
         out.week[#out.week + 1] = { night = c.night, label = ('%s: %s'):format(GmcTime.Days[c.night], c.club) }
     end
     table.sort(out.week, function(a, b) return ((a.night - t.day) % 7) < ((b.night - t.day) % 7) end)
     out.shops = ShopsOpen(t) and 'Shops open until 20:00' or 'Shops closed - open at 06:00'
+    if t.abs then
+        out.date = GmcTime.FormatDate(t.abs)
+        local name, inDays, day = GmcTime.NextHoliday(t.abs)
+        if name then
+            out.nextHoliday = inDays == 0 and ('%s - today!'):format(name)
+                or ('%s (%s) - in %d day%s'):format(name, GmcTime.FormatDate(day), inDays, inDays == 1 and '' or 's')
+        end
+        out.history = lib.callback.await('gmc_story:partyHistory', false, 14) or {}
+    end
     return out
 end)
 
@@ -678,6 +696,37 @@ local function spawnLeader(i)
             extras[#extras + 1] = e
         end
     end
+    -- holiday night: a major party - a bigger crowd and more bikes
+    local pdNow = GmcTime.PartyDay(now())
+    local holiday = pdNow and GmcTime.HolidayOn(pdNow)
+    if holiday then
+        local more = { `a_m_y_hippy_01`, `a_m_m_salton_01`, `a_f_y_hippie_01`, `a_m_m_salton_03`, `a_f_m_salton_01`, `a_m_y_salton_01`, `a_m_m_hillbilly_02`, `a_f_y_rurmeth_01` }
+        local acts = { 'WORLD_HUMAN_PARTYING', 'WORLD_HUMAN_DRINKING', 'WORLD_HUMAN_SMOKING', 'WORLD_HUMAN_STAND_MOBILE', 'WORLD_HUMAN_CHEERING' }
+        for k = 1, 9 do
+            local model = more[(k - 1) % #more + 1]
+            if loadModel(model, 15000) then
+                local ang = k * 40.0
+                local p = GetOffsetFromEntityInWorldCoords(ped, math.cos(math.rad(ang)) * (5.0 + k % 3), math.sin(math.rad(ang)) * (5.0 + k % 3), 0.0)
+                local e = CreatePed(4, model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, false, true)
+                SetEntityInvincible(e, true)
+                SetBlockingOfNonTemporaryEvents(e, true)
+                TaskStartScenarioInPlace(e, acts[k % #acts + 1], 0, true)
+                SetModelAsNoLongerNeeded(model)
+                extras[#extras + 1] = e
+            end
+        end
+        for n, model in ipairs({ `daemon`, `zombiea`, `wolfsbane`, `nightblade` }) do
+            if loadModel(model, 15000) then
+                local p = GetOffsetFromEntityInWorldCoords(ped, 3.0 + n * 1.6, -3.5, 0.0)
+                local v = CreateVehicle(model, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
+                SetVehicleOnGroundProperly(v)
+                SetVehicleDoorsLocked(v, 2)
+                FreezeEntityPosition(v, true)
+                SetModelAsNoLongerNeeded(model)
+                extras[#extras + 1] = v
+            end
+        end
+    end
     for n, model in ipairs(A.partyBikes) do
         if loadModel(model, 15000) then
             local p = GetOffsetFromEntityInWorldCoords(ped, -2.0 - n * 1.6, -2.0, 0.0)
@@ -1012,3 +1061,48 @@ end)
 
 -- For the main menu: only show "Find my bike" once you have a registered bike.
 exports('HasBike', function() return state ~= nil and state.bikeRegistered == true end)
+
+-- Party attendance: hang out at a clubhouse during its party for a minute
+-- (about half a game hour) and it goes on your calendar as attended.
+CreateThread(function()
+    local here, reported = {}, {}
+    while true do
+        Wait(5000)
+        local t = now()
+        local pd = GmcTime.PartyDay(t)
+        if pd then
+            local pos = GetEntityCoords(PlayerPedId())
+            for i, c in ipairs(CLUBS) do
+                local key = c.id .. ':' .. pd
+                if not reported[key] and IsPartyNight(c, t) and #(pos - c.coords.xyz) < 50.0 then
+                    here[key] = (here[key] or 0) + 5
+                    if here[key] >= 60 then
+                        reported[key] = true
+                        local ok, first = lib.callback.await('gmc_story:attend', false, i)
+                        if ok and first then
+                            local h = GmcTime.HolidayOn(pd)
+                            say(c.club, ('You showed up to the %s%s party. It\'s on your calendar.'):format(c.club, h and (' ' .. h) or ''), 'success')
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+
+-- Holiday nights: every club throws a big party
+CreateThread(function()
+    local told = nil
+    while true do
+        Wait(5000)
+        local t = now()
+        if t and t.abs and t.hour == GmcTime.PartyStart and told ~= t.abs then
+            local h = GmcTime.HolidayOn(t.abs)
+            if h then
+                told = t.abs
+                PlaySoundFrontend(-1, 'Event_Start_Text', 'GTAO_FM_Events_Soundset', true)
+                say(h, ('It\'s %s! Every club in the city is throwing a big party tonight, 20:00 - 04:00. Clubhouses are on your map.'):format(h), 'success')
+            end
+        end
+    end
+end)

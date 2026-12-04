@@ -7,6 +7,7 @@ local offset = nil
 local function now()
     local total = math.floor(os.time() / SPM) + (offset or 0) -- game minutes
     return {
+        abs = total // 1440,
         day = (total // 1440) % 7,
         hour = (total // 60) % 24,
         minute = total % 60,

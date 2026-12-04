@@ -1088,11 +1088,11 @@ CreateThread(function()
 end)
 
 -- Console check (gmccam x y z heading seconds): look at a spot on the map from above.
-RegisterNetEvent('gmc_myclub:cam', function(x, y, z, h, seconds)
+RegisterNetEvent('gmc_myclub:cam', function(x, y, z, h, seconds, up)
     SetFocusPosAndVel(x, y, z, 0.0, 0.0, 0.0)
     local rad = math.rad(h)
-    local cx, cy = x - math.sin(-rad) * 14.0, y - math.cos(-rad) * 14.0
-    local cam = CreateCamWithParams('DEFAULT_SCRIPTED_CAMERA', cx, cy, z + 7.0, 0.0, 0.0, 0.0, 60.0, false, 0)
+    local cx, cy = x - math.sin(-rad) * (up and 2.0 or 14.0), y - math.cos(-rad) * (up and 2.0 or 14.0)
+    local cam = CreateCamWithParams('DEFAULT_SCRIPTED_CAMERA', cx, cy, z + (up or 7.0), 0.0, 0.0, 0.0, 60.0, false, 0)
     PointCamAtCoord(cam, x, y, z)
     SetCamActive(cam, true)
     RenderScriptCams(true, false, 0, true, true)

@@ -11,12 +11,11 @@ function ShopsOpen(t)
     return t ~= nil and t.hour >= Config.ShopHours.open and t.hour < Config.ShopHours.close
 end
 
--- A party "on Thursday night" runs Thursday 20:00 to Friday 04:00.
+-- A party "on Thursday night" runs Thursday 20:00 to Friday 04:00. On every
+-- holiday night ALL clubs party (gmc_time/shared.lua has the calendar).
 function IsPartyNight(club, t)
-    if not t or not club.night then return false end
-    if t.day == club.night and t.hour >= Config.PartyHours.start then return true end
-    if t.day == (club.night + 1) % 7 and t.hour < Config.PartyHours.finish then return true end
-    return false
+    if not club.night then return false end
+    return GmcTime.IsPartyNight(club.night, t)
 end
 
 -- MISSION 0 - "GETTING A RIDE"

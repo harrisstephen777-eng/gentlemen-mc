@@ -108,7 +108,7 @@ local function openMainMenu()
     if has('gmc_jobs', 'OnShift') then
         opts[#opts + 1] = { title = 'End my job shift', icon = 'briefcase', onSelect = function() ExecuteCommand('quitjob') end }
     end
-    opts[#opts + 1] = { title = 'Phone', description = 'Cab, Maps, Bank and Calendar. D-pad to move, A to open, B to put it away.', icon = 'mobile',
+    opts[#opts + 1] = { title = 'Phone', description = 'Cab, Maps, Bank, Calendar and Clubs. D-pad to move, A to open, B to put it away.', icon = 'mobile',
         onSelect = function()
             if started('gmc_phone') then exports.gmc_phone:Open() else GMC.notify('Phone', 'Phone is off right now.', 'error') end
         end }
