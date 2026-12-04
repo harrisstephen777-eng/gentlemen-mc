@@ -777,3 +777,22 @@ RegisterCommand('gmcturf', function(src, args)
     elseif a == 'attack' and W.clubs[args[2] or ''] then W.clubs[args[2]].stance = 'enemy' attackEnemy(args[2]) saveWorld()
     else print(('[gmc_turf] %s | world %s'):format(json.encode(turf), json.encode(W))) end
 end, true)
+
+-- gmc_gangs: your club, and product out of your stash
+exports('ClubOf', function(src)
+    local c = clubOf(src)
+    return c and { key = c.key, name = c.name, officer = c.officer } or nil
+end)
+exports('StashCount', function(identifier, item) return stock(identifier)[item] or 0 end)
+exports('TakeStash', function(identifier, item, qty)
+    if (stock(identifier)[item] or 0) < qty then return false end
+    addStock(identifier, item, -qty)
+    return true
+end)
+exports('ProductInfo', function(item) return PRODUCT[item] end)
+exports('ClubNames', function()
+    local out = {}
+    for _, c in ipairs(C.Clubs) do out[c.id] = c.name end
+    out[HOME.id] = HOME.name
+    return out
+end)

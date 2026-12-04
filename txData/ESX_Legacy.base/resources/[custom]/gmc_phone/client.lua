@@ -13,6 +13,7 @@ local ALL_APPS = {
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
     { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
+    { id = 'gangs',    label = 'Gangs',    glyph = 'GANG', color = { 190, 35, 45 },   fg = { 255, 255, 255 } },
     { id = 'homes',    label = 'Homes',    glyph = 'HOME', color = { 236, 110, 50 },  fg = { 255, 255, 255 } },
     { id = 'rides',    label = 'Rides',    glyph = 'RIDE', color = { 120, 60, 200 },  fg = { 255, 255, 255 } }, -- shows once you own a vehicle
 }
@@ -339,6 +340,18 @@ local function openApp(a)
             end
         end
         info = 'Who runs the city, your stash, and where you stand with each club.'
+    elseif a.id == 'gangs' then
+        if GetResourceState('gmc_gangs') == 'started' then
+            local ok, r = pcall(function() return exports.gmc_gangs:PhoneRows() end)
+            if ok and r then
+                for _, row in ipairs(r) do
+                    local id = row.id
+                    rows[#rows + 1] = { label = row.label, info = row.info, dim = row.dim,
+                        act = id and function() exports.gmc_gangs:PhoneSelect(id) end or nil }
+                end
+            end
+        end
+        info = 'The street gangs buy their product from the clubs. Fill their orders and they ride with you.'
     end
     app = { id = a.id, title = a.label, color = a.color, fg = a.fg, rows = rows, sel = 1, top = 1, info = info,
         pickable = a.id ~= 'bank', stack = {} }

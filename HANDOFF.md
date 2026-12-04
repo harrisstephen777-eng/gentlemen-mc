@@ -297,3 +297,9 @@ Most scripts print `[resource_name] ...` lines there for debugging.
 - **World** (`gmc_settings.turf_world`): each club's members and stance toward the dominant club. Daily tick: growth, standing decay (alliances drop below `keep`), ally drift, **sit-downs at 50+ members** (patch over / ally / enemy; the player decides when it's their club or they hold the compound), and the dominant club **attacks its enemies** (live fight if you're at that clubhouse).
 - **Compound**: 60 members (NPC), fights come in waves (`Config.Takeover.maxAlive`). Holding it yourself: recruit members ($1000, need 50).
 - **gmc_supply** (new): the compound shelf is finite. Owner orders from the cartel (paid up front); members take runs. Drop is random: docks, air drop (plane + smoke), water (boat provided) or a port container (cut the lock, alarm chance). Ambush chance. Deliver to the compound. Console: `gmcsupply ready|clear|method <m> <spot>`, `gmcturf day|invite <club>|grim|sit <club>|attack <club>`.
+
+## gmc_gangs (2026-12-04, late)
+- Five original street gangs with territories (tinted radius blips): Chamberlain Crowns, Davis Dukes, Rancho Lobos, Cypress Reapers, El Burro Hermanos. Each has a boss who stands in the middle of the hood.
+- Loyalty per (gang, club key) in `gmc_settings.gangs`: >= 60 ally (respect), <= -30 enemy (members attack you in their hood). Starts random, with one trusted and one hated club per gang.
+- Gangs buy product from clubs: daily random orders to your club (deadline 24 game hours; pay = club price x1.1 + loyalty bonus, dirty money; product comes out of your gmc_turf stash). Filled +8, missed -10, killing their members -12. Other clubs' deals with gangs are simulated daily (street news in phone > Gangs).
+- Console: `gmcgangs [day|request <gang>|reset]`.
