@@ -39,7 +39,7 @@ Config.PullOver = {
     overdueChance = 0.20,     -- expired temporary tag (you're taking the risk riding it)
     noLicenseChance = 0.08,   -- no license for what you're driving
     stopWithin = 60,          -- seconds to pull over before it turns into a chase
-    jailSeconds = 120,        -- per problem found (no license / expired tag): jail + the vehicle is impounded
+    jailSeconds = 1200,       -- per problem found (no license / expired tag): jail + the vehicle is impounded (was 120; 10x)
     fine = 500,               -- per problem, from the bank
     car = `police`, officer = `s_m_y_cop_01`,
 }

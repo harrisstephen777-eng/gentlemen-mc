@@ -63,7 +63,24 @@ MySQL.ready(function()
     for _, h in ipairs(Config.Houses) do
         exports.ox_inventory:RegisterStash('gmc_house_' .. h.id, h.label .. ' - Stash', Config.Stash.slots, Config.Stash.weight, true)
     end
-    print('[gmc_property] ready')
+    -- After a script restart, re-find owned vehicles that are still out in the world.
+    local found = 0
+    local seen = {}
+    for _, veh in ipairs(GetAllVehicles()) do
+        if DoesEntityExist(veh) then seen[#seen + 1] = { veh = veh, plate = trim(GetVehicleNumberPlateText(veh)), netId = NetworkGetNetworkIdFromEntity(veh) } end
+    end
+    for _, v in ipairs(seen) do
+        local plate = v.plate
+        if plate ~= '' and not out[plate] then
+            local row = MySQL.single.await('SELECT owner FROM owned_vehicles WHERE TRIM(plate) = ? AND stored = 0', { plate })
+            local xOwner = row and ESX.GetPlayerFromIdentifier(row.owner)
+            if xOwner then
+                out[plate] = { src = xOwner.source, netId = v.netId }
+                found = found + 1
+            end
+        end
+    end
+    print(('[gmc_property] ready (%d vehicles still out)'):format(found))
 end)
 
 -- State for the client: owned houses, clubhouse garage
@@ -164,6 +181,79 @@ lib.callback.register('gmc_property:locate', function(src, plate)
     local veh = NetworkGetEntityFromNetworkId(o.netId)
     if not veh or veh == 0 or not DoesEntityExist(veh) then return false end
     return GetEntityCoords(veh)
+end)
+
+local valetPaid = {} -- src -> last valet fee, refunded if the rider can't start
+
+RegisterNetEvent('gmc_property:valetFailed', function()
+    local src = source
+    local fee = valetPaid[src]
+    valetPaid[src] = nil
+    local xPlayer = xp(src)
+    if fee and xPlayer then xPlayer.addAccountMoney('bank', fee, 'Kickstand Valet refund') end
+end)
+
+-- Phone "Valet" app (Kickstand Valet): a rider brings your vehicle to you,
+-- from a garage or from wherever you left it in the city.
+lib.callback.register('gmc_property:valet', function(src, plate)
+    local xPlayer = xp(src)
+    if not xPlayer then return false, 'Not now.' end
+    if inside[src] then return false, 'Step outside first - the rider can\'t come indoors.' end
+    plate = trim(plate)
+    local row = MySQL.single.await('SELECT vehicle, stored FROM owned_vehicles WHERE owner = ? AND TRIM(plate) = ?', { xPlayer.identifier, plate })
+    if not row then return false, 'Not your vehicle.' end
+    local props = json.decode(row.vehicle or '{}') or {}
+    props.plate = plate
+    local o = out[plate]
+    if row.stored == 1 then
+        if not charge(xPlayer, Config.Valet.garageFee, 'Kickstand Valet') then return false, ('From the garage it\'s $%d.'):format(Config.Valet.garageFee) end
+        MySQL.update.await('UPDATE owned_vehicles SET stored = 0, parking = NULL WHERE TRIM(plate) = ?', { plate })
+        out[plate] = { src = src, netId = false }
+        valetPaid[src] = Config.Valet.garageFee
+        return true, { mode = 'spawn', props = props }
+    end
+    if not o then -- at the impound lot: the valet pays the release fee and brings it
+        local fee = Config.Impound.fee + Config.Valet.garageFee
+        if not charge(xPlayer, fee, 'Kickstand Valet (impound pickup)') then return false, ("From the impound it's $%d (release fee included)."):format(fee) end
+        -- Not registered? The impound lot issues a fresh temporary tag so the valet can ride it out.
+        local okT, renewed = pcall(function() return exports.gmc_cityhall:RenewTempTag(plate) end)
+        if okT and renewed then
+            TriggerClientEvent('gmc_basics:notify', src, { title = 'Impound Lot', description = 'Issued a new temporary tag. Register it at City Hall before it runs out.', type = 'warning', duration = 9000 })
+        end
+        out[plate] = { src = src, netId = false }
+        valetPaid[src] = fee
+        return true, { mode = 'spawn', props = props }
+    end
+    local veh = o.netId and NetworkGetEntityFromNetworkId(o.netId)
+    if veh and veh ~= 0 and DoesEntityExist(veh) then
+        local seat = GetPedInVehicleSeat(veh, -1)
+        if seat ~= 0 then
+            return false, seat == GetPlayerPed(src) and 'You\'re already on it.' or 'Somebody is riding it right now.'
+        end
+        if #(GetEntityCoords(veh) - pos(src)) < Config.Valet.minDistance then
+            return false, 'It\'s right here - it\'s marked on your map.'
+        end
+    end
+    if not charge(xPlayer, Config.Valet.streetFee, 'Kickstand Valet') then return false, ('Picking it up from the street is $%d.'):format(Config.Valet.streetFee) end
+    valetPaid[src] = Config.Valet.streetFee
+    if veh and veh ~= 0 and DoesEntityExist(veh) then
+        return true, { mode = 'existing', netId = o.netId, props = props }
+    end
+    o.src, o.netId = src, false
+    return true, { mode = 'spawn', props = props }
+end)
+
+-- The existing vehicle is too far away for your game to grab: scrap it so a fresh copy can be brought.
+lib.callback.register('gmc_property:valetReplace', function(src, plate)
+    local o = out[trim(plate)]
+    if not o then return false end
+    local veh = o.netId and NetworkGetEntityFromNetworkId(o.netId)
+    if veh and veh ~= 0 and DoesEntityExist(veh) then
+        if GetPedInVehicleSeat(veh, -1) ~= 0 then return false end
+        DeleteEntity(veh)
+    end
+    o.src, o.netId = src, false
+    return true
 end)
 
 -- Vehicles that got wrecked or despawned go to the impound

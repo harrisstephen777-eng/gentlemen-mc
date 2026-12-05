@@ -31,7 +31,11 @@ end
 local function groundZ(x, y, z)
     RequestCollisionAtCoord(x, y, z)
     for _ = 1, 20 do
-        local found, gz = GetGroundZFor_3dCoord(x, y, z + 5.0, false)
+        -- search down from just above head height first: starting high (z + 5)
+        -- lands people on porch roofs and awnings above the spot
+        local found, gz = GetGroundZFor_3dCoord(x, y, z + 1.0, false)
+        if found and gz > z - 3.0 then return gz end
+        found, gz = GetGroundZFor_3dCoord(x, y, z + 5.0, false)
         if found then return gz end
         Wait(50)
     end
@@ -62,15 +66,36 @@ local function partyLabel(c)
     return ('%s night, 20:00-04:00'):format(GmcTime.Days[c.night])
 end
 
+-- What's on: the party running right now (until 04:00), otherwise the one starting at 20:00 today.
+local function partyText(t)
+    local runningPd = GmcTime.PartyDay(t)
+    if runningPd then
+        local h = GmcTime.HolidayOn(runningPd)
+        if h then return ('%s party is on right now at every clubhouse - until 04:00.'):format(h) end
+        for _, c in ipairs(Config.Arc1.clubs) do
+            if IsPartyNight(c, t) then
+                local s = ('%s party is on right now - until 04:00.'):format(c.club)
+                if t.hour < GmcTime.PartyEnd then
+                    for _, c2 in ipairs(Config.Arc1.clubs) do
+                        if c2.night == t.day then s = s .. (' Tonight at 20:00: %s.'):format(c2.club) end
+                    end
+                end
+                return s
+            end
+        end
+    end
+    local today = t.abs and GmcTime.HolidayOn(t.abs)
+    if today then return ('%s! Every club parties tonight, 20:00-04:00.'):format(today) end
+    for _, c in ipairs(Config.Arc1.clubs) do
+        if c.night == t.day then return ('%s party tonight, 20:00-04:00.'):format(c.club) end
+    end
+    return 'No club party tonight.'
+end
+
 RegisterCommand('time', function()
     local t = now()
     if not t then return end
-    local tonight = 'No club party tonight.'
-    for _, c in ipairs(Config.Arc1.clubs) do
-        if IsPartyNight(c, t) or t.day == c.night then
-            tonight = ('%s party tonight (20:00-04:00).'):format(c.club)
-        end
-    end
+    local tonight = partyText(t)
     lib.notify({
         title = GmcTime.Format(t),
         description = ('%s\nShops %s.'):format(tonight, ShopsOpen(t) and 'open until 20:00' or 'closed (open 06:00)'),
@@ -83,16 +108,7 @@ exports('Tonight', function()
     local t = now()
     local out = { party = 'No club party tonight.', shops = '', week = {}, history = {} }
     if not t then return out end
-    -- tonight = the party running now, or the one starting this evening
-    local pd = GmcTime.PartyDay(t) or (t.abs and t.hour >= GmcTime.PartyEnd and t.abs)
-    local holiday = pd and GmcTime.HolidayOn(pd)
-    if holiday then
-        out.party = ('%s! Every club is partying tonight, 20:00-04:00.'):format(holiday)
-    else
-        for _, c in ipairs(Config.Arc1.clubs) do
-            if IsPartyNight(c, t) or t.day == c.night then out.party = ('%s party tonight, 20:00-04:00.'):format(c.club) end
-        end
-    end
+    out.party = partyText(t)
     for _, c in ipairs(Config.Arc1.clubs) do
         out.week[#out.week + 1] = { night = c.night, label = ('%s: %s'):format(GmcTime.Days[c.night], c.club) }
     end
@@ -136,7 +152,7 @@ local function showM0Blips(route)
     clearM0Blips()
     local d = Z.dealer.coords
     local b = AddBlipForCoord(d.x, d.y, d.z)
-    SetBlipSprite(b, 226) SetBlipColour(b, 5) SetBlipRoute(b, route == true)
+    SetBlipSprite(b, 226) SetBlipColour(b, 5)
     nameBlip(b, 'Getting a Ride: Earl\'s Used Bikes')
     m0Blips[#m0Blips + 1] = b
     for _, r in pairs(Z.registration) do
@@ -165,22 +181,21 @@ local function updateObjective()
     -- Order: Patch Maker first (take a cab), then a registered bike, then the clubs.
     local target, label
     local needPatchMaker = not state.hasVest and not state.ownClub
-    if not state.bikeRegistered then
+    if not state.hasBike then
         showM0Blips(not needPatchMaker) -- bike shops on the map; route only once the Patch Maker is done
     end
     if needPatchMaker then
         target, label = patchMakerCoords(), 'Start here: the Patch Maker (call a cab: D-pad Up > Phone)'
-    elseif state.ownClub or not state.bikeRegistered then
+    elseif state.ownClub or not state.hasBike then
         return
     elseif state.joined and not state.testRideDone then
-        target, label = DEACON.coords, ('The Test Ride: talk to ' .. DEACON.leader .. ' (%s)'):format(partyLabel(DEACON))
+        target, label = DEACON.coords, ('The Test Ride: talk to %s at the %s clubhouse'):format(DEACON.leader, DEACON.club)
     end
     if not target then return end
     objectiveBlip = AddBlipForCoord(target.x, target.y, target.z)
     SetBlipSprite(objectiveBlip, 226)
     SetBlipColour(objectiveBlip, 5)
     SetBlipScale(objectiveBlip, 1.0)
-    SetBlipRoute(objectiveBlip, true)
     nameBlip(objectiveBlip, label)
 end
 
@@ -204,18 +219,19 @@ RegisterNetEvent('gmc_story:refresh'); AddEventHandler('gmc_story:refresh', func
     updateObjective()
     if what == 'vest' then
         showClubsIntro()
-        if not state.bikeRegistered then
+        if not state.hasBike then
             lib.alertDialog({ header = 'Mission 0 - Getting a Ride', content = 'The clubs will not talk to you without a bike under you.\n\n' .. Z.intro, centered = true })
         end
     end
 end)
 
-local function beginStory()
+local function beginStory(quiet)
     Wait(4000) -- let the spawn fade finish
     if not refreshState() then return end
+    if quiet then updateObjective() return end -- script reloaded mid-game: no intro popups
     if not state.hasVest and not state.ownClub then
         showArc1Intro()
-    elseif not state.bikeRegistered then
+    elseif not state.hasBike then
         lib.alertDialog({ header = 'Mission 0 - Getting a Ride', content = Z.intro, centered = true })
     end
     updateObjective()
@@ -455,6 +471,13 @@ local function buyBike(entry)
     soldFromLot[entry.key] = true
     if not deliver(entry.model, Z.dealer.soldBikeSpot, plate, c1, c2) then say('Earl', 'Bike won\'t start. Come back later.', 'error') return end
     say('Earl', ('She\'s parked right there. Plate %s on a temporary tag - City Hall within 24 hours.'):format(plate), 'success')
+    local hadBike = state and state.hasBike
+    refreshState()
+    if not hadBike and state and state.hasBike then
+        PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
+        say('Mission passed', 'Getting a Ride. Still to do: register it at City Hall and get your motorcycle license there.', 'success')
+        updateObjective()
+    end
 end
 
 local function buyCar(index)
@@ -643,8 +666,14 @@ end)
 -- City Hall registered a bike you bought from Earl
 RegisterNetEvent('gmc_story:bikeRegistered', function()
     local wasDone = state and state.bikeRegistered
+    local hadBike = state and state.hasBike
     refreshState()
     if wasDone then return end
+    if hadBike then -- Mission 0 was already passed when the bike was bought
+        say('City Hall', 'Registered. She\'s legally yours - /bike brings her to you.', 'success')
+        updateObjective()
+        return
+    end
     PlaySoundFrontend(-1, 'Mission_Pass_Notify', 'DLC_HEISTS_GENERAL_FRONTEND_SOUNDS', true)
     lib.alertDialog({
         header = 'Mission passed: Getting a Ride',
@@ -662,117 +691,424 @@ end)
 
 AddEventHandler('onClientResourceStart', function(res)
     if res == GetCurrentResourceName() and ESX.IsPlayerLoaded() then
-        CreateThread(beginStory)
+        CreateThread(function() beginStory(true) end)
     end
 end)
 
 -- Club leaders (spawned only when you're nearby) ----------------------------
 
-local function spawnLeader(i)
-    local c = CLUBS[i]
-    if not loadModel(c.model) then return end
-    local z = groundZ(c.coords.x, c.coords.y, c.coords.z)
-    local ped = CreatePed(4, c.model, c.coords.x, c.coords.y, z, c.coords.w, false, true)
+-- Club members are freemode characters in a leather cut (same vest as the
+-- Patch Maker's, checked in game: male torso 160 over a black tee, bare arms).
+-- Each club wears its own vest shade. Ambient peds can't wear cuts, so the
+-- women at parties stay regular party guests.
+local BIKER = `mp_m_freemode_01`
+
+local function dressBiker(ped, clubIndex, slot)
+    -- client/life.lua gives every member his own face, clothes and tattoos (the same ones every time)
+    if StoryLife and StoryLife.dress then return StoryLife.dress(ped, clubIndex, slot) end
+    SetPedHeadBlendData(ped, math.random(0, 20), math.random(0, 20), 0, math.random(0, 11), math.random(0, 11), 0, 0.5, 0.5, 0.0, false)
+    SetPedComponentVariation(ped, 2, math.random(1, 18), 0, 2)                   -- hair
+    SetPedHairColor(ped, math.random(0, 20), 0)
+    SetPedHeadOverlay(ped, 1, math.random(0, 18), 1.0)                          -- beard
+    SetPedHeadOverlayColor(ped, 1, 1, math.random(0, 20), 0)
+    SetPedComponentVariation(ped, 3, 15, 0, 2)                                  -- bare arms
+    SetPedComponentVariation(ped, 8, 0, 2, 2)                                   -- black tee
+    local nt = GetNumberOfPedTextureVariations(ped, 11, 160)
+    SetPedComponentVariation(ped, 11, 160, nt > 0 and ((clubIndex - 1) % nt) or 0, 2) -- the cut, club shade
+    SetPedComponentVariation(ped, 4, 4, math.random(0, 2), 2)                   -- jeans
+    SetPedComponentVariation(ped, 6, 24, 0, 2)                                  -- boots
+    SetPedComponentVariation(ped, 7, 0, 0, 2)
+    if math.random() < 0.5 then SetPedPropIndex(ped, 1, math.random(0, 5), 0, true) else ClearPedProp(ped, 1) end -- shades
+end
+
+-- every member in a scene gets the next roster slot (slot 0 = the leader), so the
+-- same guys - same faces, names and personalities - are at the clubhouse every time
+local nextSlot = 1
+local function spawnBiker(clubIndex, x, y, z, heading, scenario, slot, role)
+    if not loadModel(BIKER, 30000) then return nil end
+    local ped = CreatePed(4, BIKER, x, y, z, heading, false, true)
+    if not DoesEntityExist(ped) then return nil end
+    if not slot then slot = nextSlot nextSlot = nextSlot + 1 end
+    dressBiker(ped, clubIndex, slot)
     SetEntityInvincible(ped, true)
-    FreezeEntityPosition(ped, true)
     SetBlockingOfNonTemporaryEvents(ped, true)
-    TaskStartScenarioInPlace(ped, c.scenario, 0, true)
-    SetModelAsNoLongerNeeded(c.model)
+    if scenario then TaskStartScenarioInPlace(ped, scenario, 0, true) end
+    if StoryLife then StoryLife.register(ped, clubIndex, slot, role or 'member') end
+    return ped
+end
 
-    local bike = nil
-    if c.bike and loadModel(c.bike, 15000) then
-        local p = GetOffsetFromEntityInWorldCoords(ped, 2.0, -1.0, 0.0)
-        bike = CreateVehicle(c.bike, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
-        SetVehicleOnGroundProperly(bike)
-        SetVehicleDoorsLocked(bike, 2)
-        FreezeEntityPosition(bike, true)
-        SetModelAsNoLongerNeeded(c.bike)
+local function isFemale(model)
+    return model == `a_f_m_salton_01` or model == `a_f_y_hippie_01` or model == `a_f_y_rurmeth_01` or model == `mp_f_freemode_01`
+        or model == `g_f_y_lost_01`
+end
+
+-- how far you can go from (x, y, z) towards (x2, y2) before hitting something
+local function freeDistance(x, y, z, x2, y2)
+    local h = StartShapeTestRay(x, y, z, x2, y2, z, 1 + 16, PlayerPedId(), 0)
+    local ret, hit, pos = GetShapeTestResult(h)
+    while ret == 1 do Wait(0) ret, hit, pos = GetShapeTestResult(h) end
+    if hit == true or hit == 1 then return #(vector2(pos.x, pos.y) - vector2(x, y)) end
+    return #(vector2(x2, y2) - vector2(x, y))
+end
+
+-- Where the club parks: a row beside your bike (set with the console command
+-- gmcbikerow); at an indoor clubhouse's door, a row along the wall beside the
+-- door (on the side with room); otherwise a row out front of the leader.
+local function bikeSpots(i, c, count)
+    local rows = GlobalState.gmcBikeRows or {}
+    local r = rows[c.id]
+    local z = c.coords.z
+    local spots = {}
+    if not r and c.inside then
+        local w = math.rad(c.coords.w)
+        local fx, fy = -math.sin(w), math.cos(w)   -- towards the wall
+        local ax, ay = math.cos(w), math.sin(w)    -- along the wall
+        local bx, by = c.coords.x - fx * 0.3, c.coords.y - fy * 0.3
+        local need = 3.0 + 2.2 * count
+        local best, bestFree = 1, -1
+        for _, s in ipairs({ 1, -1 }) do
+            local free = freeDistance(bx + ax * s * 1.0, by + ay * s * 1.0, z + 0.6, bx + ax * s * need, by + ay * s * need)
+            if free > bestFree then best, bestFree = s, free end
+        end
+        for k = 1, count do
+            local d = 3.0 + 2.2 * (k - 1)
+            local x, y = bx + ax * best * d, by + ay * best * d
+            -- the wall isn't straight everywhere (recesses, pillars, corners): measure it
+            -- from 3 m out and park so the front wheel stops 0.3 m short of it
+            local sx, sy = x - fx * 3.0, y - fy * 3.0
+            local free = freeDistance(sx, sy, z + 0.5, sx + fx * 8.0, sy + fy * 8.0)
+            local free2 = freeDistance(sx, sy, z + 0.9, sx + fx * 8.0, sy + fy * 8.0)
+            free = math.min(free, free2)
+            if free < 8.0 then
+                local back = math.max(-0.5, 3.0 - (free - 1.4)) -- how far the bike centre must move back out (never more than 0.5 m in)
+                x, y = x - fx * back, y - fy * back
+            end
+            spots[k] = { x = x, y = y, z = z, h = c.coords.w }
+        end
+        return spots
     end
+    local ox, oy, h
+    if r then ox, oy, h = r.x, r.y, r.h z = r.z or z
+    else
+        -- a row 4 m behind or in front of the leader: take the side that is clear
+        -- (behind the leader is often his own building)
+        local w = math.rad(c.coords.w)
+        local fx, fy = -math.sin(w), math.cos(w)
+        local half = 1.1 * count + 1.0
+        local bestScore = -1
+        for _, d in ipairs({ -4.0, 4.0, -6.0, 6.0, -8.0, 8.0 }) do
+            local cx, cy = c.coords.x + fx * d, c.coords.y + fy * d
+            local score = math.min(
+                freeDistance(c.coords.x, c.coords.y, z + 0.6, cx, cy) / math.abs(d),               -- can you walk there from the leader
+                freeDistance(cx, cy, z + 0.6, cx + math.cos(w) * half, cy + math.sin(w) * half) / half, -- room along the row
+                freeDistance(cx, cy, z + 0.6, cx - math.cos(w) * half, cy - math.sin(w) * half) / half)
+            -- the ground must be level along the whole row (not half on a porch, half in the yard)
+            local g1 = groundZ(cx + math.cos(w) * half * 0.8, cy + math.sin(w) * half * 0.8, z)
+            local g2 = groundZ(cx - math.cos(w) * half * 0.8, cy - math.sin(w) * half * 0.8, z)
+            local g0 = groundZ(cx, cy, z)
+            if math.abs(g1 - g0) > 0.35 or math.abs(g2 - g0) > 0.35 then score = score * 0.3 end
+            if score > bestScore + 0.01 then bestScore, ox, oy = score, cx, cy end
+            if score >= 0.99 then break end
+        end
+        h = c.coords.w -- bikes side by side across the leader's view, all facing his way
+    end
+    local right = math.rad(h)
+    local rx, ry = math.cos(right), math.sin(right) -- across the row (bikes park side by side)
+    for k = 1, count do
+        -- your bike is slot 0 (when set): the club fills both sides of it, 2.2 m apart
+        local slot = r and ((k % 2 == 1) and ((k + 1) // 2) or -(k // 2)) or (k - (count + 1) / 2)
+        local x, y = ox + rx * 2.2 * slot, oy + ry * 2.2 * slot
+        spots[k] = { x = x, y = y, z = z, h = h }
+    end
+    return spots
+end
 
-    -- the party: a few bikers hanging out, and their bikes
+local function parkBike(model, s)
+    if not loadModel(model, 15000) then return nil end
+    local z = groundZ(s.x, s.y, s.z or 60.0)
+    local v = CreateVehicle(model, s.x, s.y, z + 0.5, s.h, false, false)
+    SetVehicleOnGroundProperly(v)
+    SetVehicleDoorsLocked(v, 2)
+    FreezeEntityPosition(v, true)
+    SetModelAsNoLongerNeeded(model)
+    return v
+end
+
+-- Which club's clubhouse interior you are standing in (club index), or nil.
+local insideClub = nil
+
+local function spawnPed(i, model, x, y, z, heading, scenario)
+    if isFemale(model) then
+        if not loadModel(model, 15000) then return nil end
+        local e = CreatePed(4, model, x, y, z, heading, false, true)
+        SetPedRandomComponentVariation(e, 0) -- every woman looks different
+        SetPedRandomProps(e)
+        SetEntityInvincible(e, true)
+        SetBlockingOfNonTemporaryEvents(e, true)
+        TaskStartScenarioInPlace(e, scenario, 0, true)
+        SetModelAsNoLongerNeeded(model)
+        if StoryLife then StoryLife.register(e, i, nil, 'woman') end
+        return e
+    end
+    return spawnBiker(i, x, y, z, heading, scenario)
+end
+
+-- mode 'open'    : an outdoor clubhouse (leader, crew and bikes out front)
+-- mode 'outside' : the street door of an indoor clubhouse (bikes + two members smoking by the door)
+-- mode 'inside'  : you're in the clubhouse: leader + crew (party crowd on party night)
+local function spawnLeader(i, party, mode)
+    local c = CLUBS[i]
+    print(('[gmc_story] clubhouse scene: %s (%s, %s) at %.1f, %.1f'):format(c.club, party and 'party' or 'day', mode, c.coords.x, c.coords.y))
     local extras = {}
-    for _, g in ipairs(A.partyCrowd) do
-        if loadModel(g.model, 15000) then
+    local ped, bike
+    nextSlot = 1
+    -- the bikes out front (worked out first, so the guys at the door stand on the other side)
+    local models = { c.bike }
+    if mode ~= 'inside' then
+        for _, m in ipairs(party and A.partyBikes or { A.partyBikes[1] }) do models[#models + 1] = m end
+        local pdNow = GmcTime.PartyDay(now())
+        if mode == 'open' and party and pdNow and GmcTime.HolidayOn(pdNow) then
+            for _, m in ipairs({ `daemon`, `zombiea`, `wolfsbane` }) do models[#models + 1] = m end
+        end
+    end
+    local spots = mode ~= 'inside' and bikeSpots(i, c, #models) or {}
+
+    if mode == 'outside' then
+        -- two members talking beside the door (on the side away from the bikes)
+        local back = math.rad(c.coords.w)
+        local bx, by = c.coords.x + math.sin(back) * 0.4, c.coords.y - math.cos(back) * 0.4
+        local side = math.rad(c.coords.w) -- along the wall
+        local ox, oy = math.sin(back), -math.cos(back) -- out from the wall
+        local bs = 1
+        if spots[1] then
+            bs = ((spots[1].x - bx) * math.cos(side) + (spots[1].y - by) * math.sin(side)) >= 0 and -1 or 1
+        end
+        local talk = { { along = 1.5, out = 0.3 }, { along = 1.5, out = 1.6 } }
+        local made = {}
+        for k, g in ipairs(A.dayCrowd) do
+            local t = talk[k] or talk[1]
+            local x = bx + math.cos(side) * bs * t.along + ox * t.out
+            local y = by + math.sin(side) * bs * t.along + oy * t.out
+            local e = spawnPed(i, g.model, x, y, groundZ(x, y, c.coords.z), c.coords.w + 180.0, g.scenario)
+            if e then FreezeEntityPosition(e, true) extras[#extras + 1] = e made[#made + 1] = e end
+        end
+        if made[2] then
+            local a, b = GetEntityCoords(made[1]), GetEntityCoords(made[2])
+            SetEntityHeading(made[1], GetHeadingFromVector_2d(b.x - a.x, b.y - a.y))
+            SetEntityHeading(made[2], GetHeadingFromVector_2d(a.x - b.x, a.y - b.y))
+        end
+        local women = party and A.women.party or A.women.day
+        for k, g in ipairs(women) do
+            -- beside the door, never in front of it: alternate sides, 2.6 m and further out
+            local along = ((k % 2 == 1) and -1 or 1) * (2.6 + 1.2 * ((k - 1) // 2))
+            local x = bx + math.sin(back) * 2.2 + math.cos(side) * along
+            local y = by - math.cos(back) * 2.2 + math.sin(side) * along
+            local e = spawnPed(i, A.women.model, x, y, groundZ(x, y, c.coords.z), c.coords.w + (k % 2 == 0 and 40.0 or -40.0), g.scenario)
+            if e then FreezeEntityPosition(e, true) extras[#extras + 1] = e end
+        end
+    else
+        local at = c.coords
+        local crowd = party and A.partyCrowd or A.dayCrowd
+        if mode == 'inside' then
+            at = A.interiors[c.inside].leader
+            crowd = party and A.insidePartyCrowd or A.insideCrowd
+        end
+        local z = groundZ(at.x, at.y, at.z)
+        if isFemale(c.model) then
+            if not loadModel(c.model) then return end
+            ped = CreatePed(4, c.model, at.x, at.y, z, at.w, false, true)
+            SetEntityInvincible(ped, true)
+            SetBlockingOfNonTemporaryEvents(ped, true)
+            TaskStartScenarioInPlace(ped, c.scenario, 0, true)
+            SetModelAsNoLongerNeeded(c.model)
+        else
+            ped = spawnBiker(i, at.x, at.y, z, at.w, c.scenario, 0, 'leader')
+            if not ped then return end
+        end
+        FreezeEntityPosition(ped, true)
+
+        for _, g in ipairs(crowd) do
             local p = GetOffsetFromEntityInWorldCoords(ped, g.offset.x, g.offset.y, 0.0)
-            local e = CreatePed(4, g.model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, false, true)
-            SetEntityInvincible(e, true)
-            SetBlockingOfNonTemporaryEvents(e, true)
-            TaskStartScenarioInPlace(e, g.scenario, 0, true)
-            SetModelAsNoLongerNeeded(g.model)
-            extras[#extras + 1] = e
+            local e = spawnPed(i, g.model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, g.scenario)
+            if e then extras[#extras + 1] = e end
         end
-    end
-    -- holiday night: a major party - a bigger crowd and more bikes
-    local pdNow = GmcTime.PartyDay(now())
-    local holiday = pdNow and GmcTime.HolidayOn(pdNow)
-    if holiday then
-        local more = { `a_m_y_hippy_01`, `a_m_m_salton_01`, `a_f_y_hippie_01`, `a_m_m_salton_03`, `a_f_m_salton_01`, `a_m_y_salton_01`, `a_m_m_hillbilly_02`, `a_f_y_rurmeth_01` }
-        local acts = { 'WORLD_HUMAN_PARTYING', 'WORLD_HUMAN_DRINKING', 'WORLD_HUMAN_SMOKING', 'WORLD_HUMAN_STAND_MOBILE', 'WORLD_HUMAN_CHEERING' }
-        for k = 1, 9 do
-            local model = more[(k - 1) % #more + 1]
-            if loadModel(model, 15000) then
-                local ang = k * 40.0
-                local p = GetOffsetFromEntityInWorldCoords(ped, math.cos(math.rad(ang)) * (5.0 + k % 3), math.sin(math.rad(ang)) * (5.0 + k % 3), 0.0)
-                local e = CreatePed(4, model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, false, true)
-                SetEntityInvincible(e, true)
-                SetBlockingOfNonTemporaryEvents(e, true)
-                TaskStartScenarioInPlace(e, acts[k % #acts + 1], 0, true)
-                SetModelAsNoLongerNeeded(model)
-                extras[#extras + 1] = e
+        if mode == 'open' then
+            local spots = { vector2(1.4, 1.6), vector2(-1.3, 2.3), vector2(2.4, 3.2) }
+            for k, g in ipairs(party and A.women.party or A.women.day) do
+                local o = spots[k]
+                local p = GetOffsetFromEntityInWorldCoords(ped, o.x, o.y, 0.0)
+                local e = spawnPed(i, A.women.model, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, g.scenario)
+                if e then extras[#extras + 1] = e end
             end
         end
-        for n, model in ipairs({ `daemon`, `zombiea`, `wolfsbane`, `nightblade` }) do
-            if loadModel(model, 15000) then
-                local p = GetOffsetFromEntityInWorldCoords(ped, 3.0 + n * 1.6, -3.5, 0.0)
-                local v = CreateVehicle(model, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
-                SetVehicleOnGroundProperly(v)
-                SetVehicleDoorsLocked(v, 2)
-                FreezeEntityPosition(v, true)
-                SetModelAsNoLongerNeeded(model)
-                extras[#extras + 1] = v
+        -- holiday night: a bigger crowd (outdoor clubhouses only - no room indoors)
+        local pdNow = GmcTime.PartyDay(now())
+        local holiday = party and pdNow and GmcTime.HolidayOn(pdNow)
+        if holiday and mode == 'open' then
+            local acts = { 'WORLD_HUMAN_PARTYING', 'WORLD_HUMAN_DRINKING', 'WORLD_HUMAN_SMOKING', 'WORLD_HUMAN_STAND_MOBILE', 'WORLD_HUMAN_CHEERING' }
+            for k = 1, 6 do
+                local ang = k * 60.0
+                local p = GetOffsetFromEntityInWorldCoords(ped, math.cos(math.rad(ang)) * (6.0 + k % 3), math.sin(math.rad(ang)) * (6.0 + k % 3), 0.0)
+                local e = spawnBiker(i, p.x, p.y, groundZ(p.x, p.y, z), math.random(0, 359) + 0.0, acts[k % #acts + 1])
+                if e then extras[#extras + 1] = e end
             end
         end
     end
-    for n, model in ipairs(A.partyBikes) do
-        if loadModel(model, 15000) then
-            local p = GetOffsetFromEntityInWorldCoords(ped, -2.0 - n * 1.6, -2.0, 0.0)
-            local v = CreateVehicle(model, p.x, p.y, z + 0.5, c.coords.w + 90.0, false, false)
-            SetVehicleOnGroundProperly(v)
-            SetVehicleDoorsLocked(v, 2)
-            FreezeEntityPosition(v, true)
-            SetModelAsNoLongerNeeded(model)
-            extras[#extras + 1] = v
+
+    local wrenchOn = {} -- bikes somebody is working on
+    -- the garage clubhouse: bikes up on the shop floor
+    if mode == 'inside' and A.interiors[c.inside].bikes then
+        for k, s in ipairs(A.interiors[c.inside].bikes) do
+            local v = parkBike(k == 1 and c.bike or A.partyBikes[(k % #A.partyBikes) + 1], { x = s.x, y = s.y, z = s.z, h = s.w })
+            if v then extras[#extras + 1] = v wrenchOn[#wrenchOn + 1] = v end
         end
     end
-    leaders[i] = { ped = ped, bike = bike, extras = extras }
+    -- the bikes: one row, spaced out, all facing the same way (never inside)
+    if mode ~= 'inside' then
+        for k, m in ipairs(models) do
+            if m then
+                local v = parkBike(m, spots[k])
+                if v then
+                    if k == 1 then bike = v else extras[#extras + 1] = v end
+                    table.insert(wrenchOn, 1, v) -- the far end of the row first
+                end
+            end
+        end
+    end
+    -- guys working on a bike together: one down on his knees at it, the other leaning
+    -- in from the other side, talking it through (just one guy on party night)
+    local nMech = (#wrenchOn > 0) and (party and A.mechanics.party or A.mechanics.day) or 0
+    local v = wrenchOn[1]
+    local mechs = {}
+    for k = 1, math.min(nMech, 2) do
+        local right = (k == 1)
+        local p = GetOffsetFromEntityInWorldCoords(v, right and 0.85 or -0.8, right and 0.0 or 0.15, 0.0)
+        local e = spawnBiker(i, p.x, p.y, groundZ(p.x, p.y, p.z), GetEntityHeading(v) + (right and 90.0 or -90.0),
+            right and A.mechanics.scenarios[1] or nil, nil, right and 'mechA' or 'mechB')
+        if e then FreezeEntityPosition(e, true) extras[#extras + 1] = e mechs[#mechs + 1] = e end
+    end
+    SetModelAsNoLongerNeeded(BIKER)
+    leaders[i] = { ped = ped, bike = bike, extras = extras, party = party, mode = mode, mechs = mechs, workBike = v }
+    if StoryLife then StoryLife.sceneBuilt(i, leaders[i]) end
 end
 
 local function despawnLeader(i)
     local l = leaders[i]
     if not l then return end
-    if DoesEntityExist(l.ped) then DeleteEntity(l.ped) end
+    if l.ped and DoesEntityExist(l.ped) then DeleteEntity(l.ped) end
     if l.bike and DoesEntityExist(l.bike) then DeleteEntity(l.bike) end
     for _, e in ipairs(l.extras or {}) do if DoesEntityExist(e) then DeleteEntity(e) end end
     leaders[i] = nil
 end
 
--- Leaders only exist at their own club's party night (and when you're near)
+-- the server moved a bike row: rebuild the scenes you're standing in
+RegisterNetEvent('gmc_story:rebuildScenes', function()
+    for k in pairs(leaders) do despawnLeader(k) end
+end)
+
+-- Every clubhouse is open all day: the leader and members are there whenever you're near.
+-- On the club's party night the party crowd shows up (and leaves at 04:00).
 CreateThread(function()
     while true do
         Wait(1000)
         local pos = GetEntityCoords(PlayerPedId())
         local t = now()
         for i, c in ipairs(CLUBS) do
-            local dist = #(pos - c.coords.xyz)
             local party = IsPartyNight(c, t)
-            if party and dist < 120.0 and not (leaders[i] and DoesEntityExist(leaders[i].ped)) then
-                spawnLeader(i)
-            elseif leaders[i] and (dist > 150.0 or not party) then
-                despawnLeader(i)
+            local l = leaders[i]
+            local dist = #(pos - c.coords.xyz)
+            local want = nil
+            if c.inside and insideClub == i then
+                want = 'inside'
+            elseif dist < ((l and l.mode ~= 'inside') and 150.0 or 120.0) then
+                want = c.inside and 'outside' or 'open'
+            end
+            if l and (l.mode ~= want or l.party ~= party or (l.ped and not DoesEntityExist(l.ped))) then
+                despawnLeader(i) -- left the area, walked in/out, or the party started / ended: rebuild the scene
+            end
+            if want and not leaders[i] then
+                spawnLeader(i, party, want)
             end
         end
     end
 end)
+
+-- Clubhouse doors: walk in (D-pad Right / E) and you're inside that club's clubhouse.
+local function goTo(v, heading)
+    local ped = PlayerPedId()
+    DoScreenFadeOut(400)
+    while not IsScreenFadedOut() do Wait(0) end
+    local int = GetInteriorAtCoords(v.x, v.y, v.z)
+    if int ~= 0 then
+        PinInteriorInMemory(int)
+        local t = 0
+        while not IsInteriorReady(int) and t < 100 do Wait(50) t = t + 1 end
+    end
+    RequestCollisionAtCoord(v.x, v.y, v.z)
+    FreezeEntityPosition(ped, true)
+    SetEntityCoordsNoOffset(ped, v.x, v.y, v.z, false, false, false)
+    SetEntityHeading(ped, heading)
+    local t = 0
+    while not HasCollisionLoadedAroundEntity(ped) and t < 100 do Wait(50) t = t + 1 end
+    FreezeEntityPosition(ped, false)
+    SetGameplayCamRelativeHeading(0.0)
+    Wait(300)
+    DoScreenFadeIn(400)
+end
+
+local function setInside(i)
+    insideClub = i
+    TriggerServerEvent('gmc_story:inside', i and CLUBS[i].id or false)
+end
+
+CreateThread(function()
+    while true do
+        local sleep = 500
+        local ped = PlayerPedId()
+        if not IsPedInAnyVehicle(ped, false) and not IsEntityDead(ped) and not (StoryLife and StoryLife.onShift()) then
+            local pos = GetEntityCoords(ped)
+            if insideClub then
+                local c = CLUBS[insideClub]
+                local e = A.interiors[c.inside].entry
+                local d = #(pos - e.xyz)
+                if d > 60.0 then
+                    setInside(nil) -- left some other way (died, cab, teleport)
+                elseif d < 1.6 then
+                    sleep = 0
+                    setText(('[E] Leave the %s clubhouse'):format(c.club))
+                    if IsControlJustReleased(0, 51) then
+                        setText(nil)
+                        setInside(nil)
+                        goTo(c.coords, c.coords.w + 180.0)
+                    end
+                elseif textShown and textShown:find('^%[E%] Leave the') then
+                    setText(nil)
+                end
+            else
+                local near = nil
+                for i, c in ipairs(CLUBS) do
+                    if c.inside and #(pos - c.coords.xyz) < 1.6 then near = i break end
+                end
+                if near then
+                    sleep = 0
+                    local c = CLUBS[near]
+                    setText(('[E] Go inside the %s clubhouse'):format(c.club))
+                    if IsControlJustReleased(0, 51) then
+                        setText(nil)
+                        local e = A.interiors[c.inside].entry
+                        goTo(e, e.w)
+                        setInside(near) -- only once you're in (the check above would undo it mid-fade)
+                    end
+                elseif textShown and textShown:find('^%[E%] Go inside the') then
+                    setText(nil)
+                end
+            end
+        end
+        Wait(sleep)
+    end
+end)
+
+exports('InsideClub', function() return insideClub and CLUBS[insideClub].id or nil end)
 
 -- The five clubhouses are always on the map, with their party night
 local clubBlips = {}
@@ -800,7 +1136,7 @@ CreateThread(function()
         local t = now()
         if t and state and t.hour ~= lastHour then
             lastHour = t.hour
-            if not state.bikeRegistered then
+            if not state.hasBike then
                 if t.hour == 18 then
                     say('Clock', 'Two hours until nightfall. Earl, City Hall and the paint & spray close at 20:00.', 'warning')
                 elseif t.hour == Config.ShopHours.close then
@@ -860,7 +1196,6 @@ local function spawnRideBike()
     mission.bikeBlip = AddBlipForEntity(bike)
     SetBlipSprite(mission.bikeBlip, 226)
     SetBlipColour(mission.bikeBlip, 5)
-    SetBlipRoute(mission.bikeBlip, true)
     nameBlip(mission.bikeBlip, '' .. DEACON.leader .. '\'s bike')
 end
 
@@ -887,7 +1222,6 @@ local function startTestRide()
     mission.pickupBlip = AddBlipForCoord(M.pickup.x, M.pickup.y, M.pickup.z)
     SetBlipSprite(mission.pickupBlip, 226)
     SetBlipColour(mission.pickupBlip, 5)
-    SetBlipRoute(mission.pickupBlip, true)
     nameBlip(mission.pickupBlip, 'Pick up ' .. DEACON.leader .. '\'s bike')
     say(DEACON.leader, 'Black Daemon, parked outside the custom shop in Burton. It\'s on your map.')
 
@@ -918,7 +1252,6 @@ local function startTestRide()
                     mission.returnBlip = AddBlipForCoord(DEACON.coords.x, DEACON.coords.y, DEACON.coords.z)
                     SetBlipSprite(mission.returnBlip, 226)
                     SetBlipColour(mission.returnBlip, 5)
-                    SetBlipRoute(mission.returnBlip, true)
                     nameBlip(mission.returnBlip, 'Bring it to ' .. DEACON.leader .. '')
                     say(DEACON.leader, 'Got it? Now ride it back to me. Easy on the paint.')
                 end
@@ -968,8 +1301,8 @@ local function talkTo(i)
         say(c.leader, ('The president of %s. Ride safe, brother.'):format(state.ownClub))
         return
     end
-    if not state.bikeRegistered then
-        say(c.leader, 'No bike, no business. Come back when you\'re riding something with papers.')
+    if not state.hasBike then
+        say(c.leader, 'No bike, no business. Come back when you\'re riding.')
         return
     end
     if not state.hasVest then
@@ -993,12 +1326,13 @@ local function talkTo(i)
         if not newState then say(c.leader, 'Get closer.', 'error') return end
         state = newState
         syncLeader()
-        say('Objective', ('%s knows your face now. Keep coming to their parties and doing business with them - when a club wants you, they\'ll reach out. Phone > Clubs shows where you stand.'):format(c.club), 'inform')
+        say('Objective', ('%s knows your face now. Keep stopping by, coming to their parties and doing business with them - when a club wants you, they\'ll reach out. Phone > Clubs shows where you stand.'):format(c.club), 'inform')
         updateObjective()
         return
     end
 
     if state.clubId == c.id then
+        if StoryLife and StoryLife.clubTalk(i, state) then return end
         say(c.leader, 'Good to see you, brother.')
     elseif state.clubId then
         say(c.leader, 'You ride with another club now. Enjoy the party - and behave.')
@@ -1016,7 +1350,7 @@ CreateThread(function()
             local ped = PlayerPedId()
             local pos = GetEntityCoords(ped)
             for i, l in pairs(leaders) do
-                if DoesEntityExist(l.ped) and #(pos - GetEntityCoords(l.ped)) < 2.5 and not IsPedInAnyVehicle(ped, false) then
+                if l.ped and DoesEntityExist(l.ped) and #(pos - GetEntityCoords(l.ped)) < 2.5 and not IsPedInAnyVehicle(ped, false) then
                     near = i
                     break
                 end
@@ -1072,7 +1406,7 @@ CreateThread(function()
             local pos = GetEntityCoords(PlayerPedId())
             for i, c in ipairs(CLUBS) do
                 local key = c.id .. ':' .. pd
-                if not reported[key] and IsPartyNight(c, t) and #(pos - c.coords.xyz) < 50.0 then
+                if not reported[key] and IsPartyNight(c, t) and (insideClub == i or #(pos - c.coords.xyz) < 50.0) then
                     here[key] = (here[key] or 0) + 5
                     if here[key] >= 60 then
                         reported[key] = true
@@ -1104,3 +1438,31 @@ CreateThread(function()
         end
     end
 end)
+
+-- console test (gmcenter <clubId> / gmcenter out): walk through a clubhouse door without pressing anything
+RegisterNetEvent('gmc_story:devEnter', function(clubId)
+    if clubId == 'out' then
+        if insideClub then
+            local c = CLUBS[insideClub]
+            setInside(nil)
+            goTo(c.coords, c.coords.w + 180.0)
+        end
+        return
+    end
+    for i, c in ipairs(CLUBS) do
+        if c.id == clubId and c.inside then
+            local e = A.interiors[c.inside].entry
+            goTo(e, e.w)
+            setInside(i)
+        end
+    end
+end)
+
+-- for client/life.lua (club members' lives and the prospect jobs)
+StoryAPI = {
+    clubs = CLUBS, leaders = leaders, say = say, groundZ = groundZ, loadModel = loadModel,
+    freeDistance = freeDistance, goTo = goTo, now = now, spawnBiker = spawnBiker,
+    setText = setText, textShown = function() return textShown end,
+    insideClub = function() return insideClub end, setInside = setInside,
+    refreshState = function() refreshState() return state end,
+}

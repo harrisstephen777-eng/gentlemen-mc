@@ -17,6 +17,16 @@ Config.Impound = {
 -- Phone "Rides" app: a driver brings a vehicle from your garage to the nearest road.
 Config.Delivery = { fee = 200 }
 
+-- Phone "Valet" app (Kickstand Valet): a rider in a valet jacket rides/drives your vehicle to you.
+Config.Valet = {
+    garageFee = 200,       -- from any garage
+    streetFee = 100,       -- from wherever you left it
+    minDistance = 40.0,    -- closer than this: "it's right here"
+    startMin = 120.0, startMax = 220.0, -- fresh copies start this far away, on a road
+    maxRideSec = 150,      -- if the rider isn't there by then, it's dropped on the nearest road
+    driverModel = 's_m_y_valet_01',
+}
+
 -- HOUSES: walk up to the door. Every house comes with a stash and a garage at the door.
 -- All use the same studio-apartment interior (each house is its own private copy).
 Config.Houses = {

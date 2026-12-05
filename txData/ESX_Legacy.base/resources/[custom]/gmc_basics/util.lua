@@ -84,7 +84,7 @@ function GMC.blip(coords, sprite, colour, label, route)
     local b = AddBlipForCoord(coords.x, coords.y, coords.z)
     SetBlipSprite(b, sprite or 1)
     SetBlipColour(b, colour or 5)
-    if route then SetBlipRoute(b, true) end
+    -- `route` is ignored on purpose: the player sets their own GPS routes (phone presets stay).
     BeginTextCommandSetBlipName('STRING')
     AddTextComponentSubstringPlayerName(label or '')
     EndTextCommandSetBlipName(b)
@@ -160,6 +160,9 @@ local BLOCK = { 172, 173, 174, 175, 176, 177, 27, 47, 48, 51, 24, 25, 37, 44, 45
 
 function GMC.isMenuOpen() return menu ~= nil end
 
+-- 'STRING' shows only one text piece; long text goes in 90-character pieces through
+-- CELL_EMAIL_BCON, which shows them all (otherwise anything past 90 characters is cut off)
+local function textEntry(text) return #tostring(text or '') > 90 and 'CELL_EMAIL_BCON' or 'STRING' end
 local function addLongText(text)
     text = tostring(text or '')
     for i = 1, #text, 90 do AddTextComponentSubstringPlayerName(text:sub(i, i + 89)) end
@@ -172,7 +175,7 @@ local function drawText(text, x, y, scale, r, g, b, wrapTo, centre)
     SetTextDropshadow(0, 0, 0, 0, 255)
     if wrapTo then SetTextWrap(x, wrapTo) end
     if centre then SetTextCentre(true) end
-    BeginTextCommandDisplayText('STRING')
+    BeginTextCommandDisplayText(textEntry(text))
     addLongText(text)
     EndTextCommandDisplayText(x, y)
 end
@@ -181,7 +184,7 @@ local function lineCount(text, x, y, scale, wrapTo)
     SetTextFont(4)
     SetTextScale(scale, scale)
     SetTextWrap(x, wrapTo)
-    BeginTextCommandLineCount('STRING')
+    BeginTextCommandLineCount(textEntry(text))
     addLongText(text)
     return EndTextCommandLineCount(x, y)
 end

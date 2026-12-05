@@ -9,11 +9,12 @@ version '1.0.0'
 shared_script '@ox_lib/init.lua'
 shared_scripts { '@gmc_time/shared.lua', 'config.lua' }
 
-client_scripts { '@gmc_basics/util.lua', 'client/main.lua' }
+client_scripts { '@gmc_basics/util.lua', 'client/main.lua', 'client/life.lua' }
 
 server_scripts {
     '@oxmysql/lib/MySQL.lua',
     'server/main.lua',
+    'server/jobs.lua',
 }
 
 dependencies {

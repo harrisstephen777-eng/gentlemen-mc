@@ -36,6 +36,31 @@ local function near(src, v, radius)
     return #(GetEntityCoords(GetPlayerPed(src)) - v.xyz) <= radius
 end
 
+-- Indoor clubhouses: the client says which club's clubhouse you walked into.
+-- Kept in the player's state bag (gmcInside = club id) so gmc_turf can see it too.
+RegisterNetEvent('gmc_story:inside', function(clubId)
+    local src = source
+    local ok = false
+    if clubId then
+        for _, c in ipairs(A.clubs) do
+            if c.id == clubId and c.inside then
+                local e = A.interiors[c.inside].entry
+                -- only from the club's door or already inside the interior
+                ok = near(src, c.coords, 10.0) or near(src, e, 60.0)
+            end
+        end
+    end
+    Player(src).state:set('gmcInside', ok and clubId or false, true)
+end)
+
+-- near a club: at its clubhouse door/spot, or inside its clubhouse
+local function nearClub(src, club, radius)
+    if club.inside and Player(src).state.gmcInside == club.id then
+        return near(src, A.interiors[club.inside].entry, 60.0)
+    end
+    return near(src, club.coords, radius)
+end
+
 local function ownClubOf(identifier)
     if GetResourceState('gmc_myclub') ~= 'started' then return false end
     local ok, c = pcall(function() return exports.gmc_myclub:GetClub(identifier) end)
@@ -56,11 +81,17 @@ local function stateFor(src)
     end
     return {
         bikeRegistered = done.a0_bike_registered == true,
+        hasBike = done.a0_bike_registered == true
+            or MySQL.scalar.await("SELECT 1 FROM gmc_vehicle_papers WHERE owner = ? AND kind = 'bike' LIMIT 1", { identifier }) ~= nil,
         hasVest = done.a1_blank_vest == true,
         ownClub = ownClubOf(identifier),
         visited = visited,
         joined = done.a1_m1_done == true and myLeader(identifier) ~= nil,
         clubId = (memberOf(identifier) or {}).clubId,
+        rank = (memberOf(identifier) or {}).rank,
+        rep = (memberOf(identifier) or {}).rep,
+        strikes = (memberOf(identifier) or {}).strikes,
+        churchReady = (memberOf(identifier) or {}).churchReady == true,
         testRideDone = done[M.id] == true,
         active = active[src] ~= nil,
     }
@@ -218,9 +249,8 @@ end)
 lib.callback.register('gmc_story:visitClub', function(src, index)
     local s = stateFor(src)
     local club = A.clubs[index]
-    if not s or not s.bikeRegistered or not s.hasVest or s.ownClub or not club or s.visited[club.id] then return false end
-    if not IsPartyNight(club, gameTime()) then return false end
-    if not near(src, club.coords, 8.0) then return false end
+    if not s or not s.hasBike or not s.hasVest or s.ownClub or not club or s.visited[club.id] then return false end
+    if not nearClub(src, club, 8.0) then return false end
     local identifier = identifierOf(src)
     mark(identifier, 'a1_club_' .. club.id)
     pcall(function() exports.gmc_turf:AddStanding(identifier, club.id, 3) end) -- they know your face now
@@ -236,8 +266,7 @@ lib.callback.register('gmc_story:startTestRide', function(src)
     if active[src] then return false, 'You are already on it.' end
     local DEACON = myLeader(identifierOf(src))
     if not DEACON then return false, 'Who are you?' end
-    if not IsPartyNight(DEACON, gameTime()) then return false, ('%s isn\'t here. Come to the %s night party.'):format(DEACON.leader, GmcTime.Days[DEACON.night]) end
-    if not near(src, DEACON.coords, 6.0) then return false, ('Get closer to %s.'):format(DEACON.leader) end
+    if not nearClub(src, DEACON, 6.0) then return false, ('Get closer to %s.'):format(DEACON.leader) end
     active[src] = { startedAt = os.time() }
     return true
 end)
@@ -314,7 +343,7 @@ lib.callback.register('gmc_story:attend', function(src, index)
     local club = A.clubs[index]
     local t = gameTime()
     if not identifier or not club or not IsPartyNight(club, t) then return false end
-    if not near(src, club.coords, 60.0) then return false end
+    if not nearClub(src, club, 60.0) then return false end
     local pd = GmcTime.PartyDay(t)
     -- update.await returns the rows changed: 0 = already counted for this party
     local changed = MySQL.update.await('INSERT IGNORE INTO gmc_party_log (identifier, club_id, party_day) VALUES (?, ?, ?)',
@@ -375,3 +404,67 @@ exports('HasVest', function(src)
     local s = stateFor(src)
     return s and s.hasVest and not s.ownClub or false
 end)
+
+
+-- server console: where is everyone standing (for placing things)
+RegisterCommand('gmcwhere', function(src)
+    if src ~= 0 then return end
+    for _, id in ipairs(GetPlayers()) do
+        local ped = GetPlayerPed(id)
+        local p = GetEntityCoords(ped)
+        print(('[gmc_story] %s at vector4(%.1f, %.1f, %.1f, %.1f)'):format(GetPlayerName(id), p.x, p.y, p.z, GetEntityHeading(ped)))
+    end
+end, true)
+
+-- server console: where is a vehicle (by plate), for placing things beside it
+RegisterCommand('gmcfindveh', function(src, args)
+    if src ~= 0 then return end
+    local want = (args[1] or ''):upper()
+    for _, veh in ipairs(GetAllVehicles()) do
+        local plate = (GetVehicleNumberPlateText(veh) or ''):gsub('^%s+', ''):gsub('%s+$', '')
+        if want == '' or plate == want then
+            local p = GetEntityCoords(veh)
+            print(('[gmc_story] vehicle %s model %s at vector4(%.1f, %.1f, %.1f, %.1f)'):format(plate, GetEntityModel(veh), p.x, p.y, p.z, GetEntityHeading(veh)))
+        end
+    end
+end, true)
+
+-- Club bike rows: each club parks its bikes in a line beside the spot saved here.
+-- Server console: gmcbikerow <clubId> [playerId]  - uses that player's current
+-- (or last) vehicle as the first spot of the row, facing the way it's parked.
+local function loadBikeRows()
+    local raw = MySQL.scalar.await('SELECT setting_value FROM gmc_settings WHERE setting_key = ?', { 'bike_rows' })
+    GlobalState.gmcBikeRows = raw and json.decode(raw) or {}
+end
+MySQL.ready(function() loadBikeRows() end)
+
+RegisterCommand('gmcbikerow', function(src, args)
+    if src ~= 0 then return end
+    local clubId = args[1]
+    local known = false
+    for _, c in ipairs(A.clubs) do if c.id == clubId then known = true end end
+    if not known then print('[gmc_story] usage: gmcbikerow <clubId> [playerId]  (club ids: rust_devils iron_saints black_vultures coyote_kings steel_pilgrims)') return end
+    local pid = args[2] or GetPlayers()[1]
+    local ped = pid and GetPlayerPed(pid)
+    if not ped or ped == 0 then print('[gmc_story] no such player') return end
+    local veh = GetVehiclePedIsIn(ped, false)
+    if veh == 0 then veh = GetVehiclePedIsIn(ped, true) end
+    if veh == 0 then print('[gmc_story] that player has no current or last vehicle') return end
+    local p = GetEntityCoords(veh)
+    local rows = GlobalState.gmcBikeRows or {}
+    rows[clubId] = { x = p.x, y = p.y, z = p.z, h = GetEntityHeading(veh) }
+    GlobalState.gmcBikeRows = rows
+    MySQL.query.await('INSERT INTO gmc_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)',
+        { 'bike_rows', json.encode(rows) })
+    TriggerClientEvent('gmc_story:rebuildScenes', -1)
+    print(('[gmc_story] %s bike row starts at %.1f, %.1f heading %.1f'):format(clubId, p.x, p.y, rows[clubId].h))
+end, true)
+
+-- console: gmcenter <clubId> | gmcenter out  (test the clubhouse doors)
+RegisterCommand('gmcenter', function(src, args)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_story:devEnter', -1, args[1] or 'out')
+end, true)
+
+-- for server/jobs.lua (the prospect jobs)
+StoryNearClub = nearClub

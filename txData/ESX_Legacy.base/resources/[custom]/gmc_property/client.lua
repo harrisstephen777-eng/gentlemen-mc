@@ -288,6 +288,135 @@ exports('PhoneDeliver', function(plate)
     end
 end)
 
+-- Kickstand Valet (phone "Valet" app) -----------------------------------------
+-- A rider in a valet jacket brings your vehicle to you along real roads.
+local valetBusy = false
+
+local function getControl(veh)
+    local t = GetGameTimer()
+    NetworkRequestControlOfEntity(veh)
+    while not NetworkHasControlOfEntity(veh) and GetGameTimer() - t < 3000 do
+        Wait(100)
+        NetworkRequestControlOfEntity(veh)
+    end
+    return NetworkHasControlOfEntity(veh)
+end
+
+local function dropNear(veh, target)
+    local node, heading = GMC.roadNode(target)
+    SetEntityCoords(veh, node.x, node.y, node.z + 0.5, false, false, false, false)
+    SetEntityHeading(veh, heading)
+    SetVehicleOnGroundProperly(veh)
+end
+
+local function runValet(veh, name)
+    local isBike = GetVehicleClass(veh) == 8
+    local blip = AddBlipForEntity(veh)
+    SetBlipSprite(blip, isBike and 226 or 225) SetBlipColour(blip, 5)
+    BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('Valet: your ' .. name) EndTextCommandSetBlipName(blip)
+
+    local driver
+    local dm = joaat(Config.Valet.driverModel)
+    if GMC.loadModel(dm) then
+        driver = CreatePedInsideVehicle(veh, 4, dm, -1, true, false)
+        SetModelAsNoLongerNeeded(dm)
+    end
+    if driver and DoesEntityExist(driver) then
+        SetEntityAsMissionEntity(driver, true, true)
+        SetBlockingOfNonTemporaryEvents(driver, true)
+        SetPedKeepTask(driver, true)
+        SetDriverAbility(driver, 1.0)
+        SetDriverAggressiveness(driver, 0.0)
+    end
+    SetVehicleEngineOn(veh, true, true, false)
+    SetVehicleDoorsLocked(veh, 1)
+
+    local t0, lastTask, lastMove = GetGameTimer(), 0, GetGameTimer()
+    local lastPos = GetEntityCoords(veh)
+    local arrived = false
+    while DoesEntityExist(veh) do
+        Wait(500)
+        local target = GetEntityCoords(PlayerPedId())
+        local vpos = GetEntityCoords(veh)
+        if #(vpos - target) < 14.0 then arrived = true break end
+        if not driver or not DoesEntityExist(driver) or IsPedDeadOrDying(driver, true) or GetPedInVehicleSeat(veh, -1) ~= driver then break end
+        if GetGameTimer() - lastTask > 8000 then -- re-aim at you every few seconds, in case you moved
+            local node = GMC.roadNode(target)
+            TaskVehicleDriveToCoordLongrange(driver, veh, node.x, node.y, node.z, 17.0, 786603, 10.0)
+            lastTask = GetGameTimer()
+        end
+        if #(vpos - lastPos) > 4.0 then lastPos, lastMove = vpos, GetGameTimer() end
+        if GetGameTimer() - lastMove > 20000 then print('[gmc_property] valet stuck, dropping near player') break end
+        if GetGameTimer() - t0 > Config.Valet.maxRideSec * 1000 then print('[gmc_property] valet timed out, dropping near player') break end
+    end
+    if not DoesEntityExist(veh) then
+        RemoveBlip(blip)
+        GMC.notify('Kickstand Valet', 'Your rider had a problem on the way. Check the impound lot.', 'error')
+        return
+    end
+
+    if arrived and driver and DoesEntityExist(driver) then
+        TaskVehicleTempAction(driver, veh, 27, 2500) -- brake and stop
+        Wait(1800)
+        TaskLeaveVehicle(driver, veh, 0)
+        local t = GetGameTimer()
+        while IsPedInVehicle(driver, veh, false) and GetGameTimer() - t < 6000 do Wait(200) end
+        TaskWanderStandard(driver, 10.0, 10)
+        GMC.notify('Kickstand Valet', ('Your %s is here. Keys are in it.'):format(name), 'success', 8000)
+    else
+        if getControl(veh) then
+            if driver and DoesEntityExist(driver) then DeleteEntity(driver) end
+            dropNear(veh, GetEntityCoords(PlayerPedId()))
+        end
+        GMC.notify('Kickstand Valet', ('Traffic was bad - your %s is parked on the road right near you.'):format(name), 'success', 8000)
+    end
+    if driver and DoesEntityExist(driver) then
+        local d = driver
+        SetTimeout(30000, function() if DoesEntityExist(d) then SetEntityAsNoLongerNeeded(d) end end)
+    end
+    CreateThread(function()
+        local t = GetGameTimer()
+        while DoesEntityExist(veh) and GetVehiclePedIsIn(PlayerPedId(), false) ~= veh and GetGameTimer() - t < 300000 do Wait(1000) end
+        RemoveBlip(blip)
+    end)
+end
+
+exports('PhoneValet', function(plate)
+    if valetBusy then GMC.notify('Kickstand Valet', 'A rider is already on the way.', 'error') return end
+    if insideHouse then GMC.notify('Kickstand Valet', 'Step outside first.', 'error') return end
+    valetBusy = true
+    local ok, job = lib.callback.await('gmc_property:valet', false, plate)
+    if not ok then valetBusy = false GMC.notify('Kickstand Valet', job or 'Not now.', 'error') return end
+    local props = job.props
+    local name = modelName(props.model)
+    GMC.notify('Kickstand Valet', ('Got it - a rider is bringing your %s. Watch for the yellow marker.'):format(name), 'success', 8000)
+
+    local veh
+    if job.mode == 'existing' then
+        local ent = NetworkDoesNetworkIdExist(job.netId) and NetToVeh(job.netId) or 0
+        if ent ~= 0 and DoesEntityExist(ent) and #(GetEntityCoords(ent) - GetEntityCoords(PlayerPedId())) < 350.0 and getControl(ent) then
+            veh = ent
+        else
+            lib.callback.await('gmc_property:valetReplace', false, props.plate)
+        end
+    end
+    if not veh then
+        local node, heading = GMC.randomRoadSpot(GetEntityCoords(PlayerPedId()), Config.Valet.startMin, Config.Valet.startMax)
+        veh = spawnOwned(props, vector4(node.x, node.y, node.z, heading), true)
+    end
+    if not veh or not DoesEntityExist(veh) then
+        TriggerServerEvent('gmc_property:valetFailed')
+        GMC.notify('Kickstand Valet', 'The rider couldn\'t get it started. You weren\'t charged.', 'error')
+        valetBusy = false
+        return
+    end
+    local okRun, err = pcall(runValet, veh, name)
+    if not okRun then print('[gmc_property] valet error: ' .. tostring(err)) end
+    valetBusy = false
+end)
+
+exports('ValetFees', function() return Config.Valet.garageFee, Config.Valet.streetFee, Config.Impound.fee + Config.Valet.garageFee end)
+
 exports('PhoneLocate', function(plate)
     local c = lib.callback.await('gmc_property:locate', false, plate)
     if c then SetNewWaypoint(c.x, c.y) GMC.notify('Rides', 'Marked on your map.', 'success')

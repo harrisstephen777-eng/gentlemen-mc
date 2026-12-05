@@ -165,13 +165,36 @@ local function ride()
     print(('[gmc_taxi] ride to %s (%.0f m)'):format(cab.label, flat(GetEntityCoords(cab.veh), target)))
     GMC.notify('Driver', ('"%s? You got it."'):format(cab.label), 'inform')
     local refined, stillSince = false, nil
+    -- the waypoint as it was when the ride started; set a new one and the driver changes course
+    local function waypoint()
+        if not IsWaypointActive() then return nil end
+        local w = GetBlipInfoIdCoord(GetFirstBlipInfoId(8))
+        return vector3(w.x, w.y, w.z)
+    end
+    local lastWp, lastWpCheck = waypoint(), 0
     while cab do
         me = PlayerPedId()
         if GetVehiclePedIsIn(me, false) ~= cab.veh then print('[gmc_taxi] passenger got out early') break end
         local pos = GetEntityCoords(cab.veh)
+        if GetGameTimer() - lastWpCheck > 1000 then
+            lastWpCheck = GetGameTimer()
+            local wp = waypoint()
+            if wp and (not lastWp or flat(wp, lastWp) > 30.0) then
+                lastWp = wp
+                cab.dest = vector3(wp.x, wp.y, pos.z) -- map waypoints have no real height; fixed up near the end
+                cab.label = 'your new waypoint'
+                target, refined, stillSince = cab.dest, false, nil
+                driveLong()
+                print(('[gmc_taxi] new waypoint - changing course (%.0f m)'):format(flat(pos, target)))
+                GMC.notify('Driver', '"Change of plans? No problem."', 'inform')
+            elseif not wp then
+                lastWp = nil
+            end
+        end
         local d = flat(pos, target)
         if not refined and flat(pos, cab.dest) < 250.0 then
             refined = true
+            cab.dest = vector3(cab.dest.x, cab.dest.y, GMC.groundZ(cab.dest.x, cab.dest.y, pos.z + 50.0))
             local node = GMC.roadNode(cab.dest)
             if flat(node, cab.dest) < 80.0 then target = node end
             TaskVehicleDriveToCoord(cab.driver, cab.veh, target.x, target.y, target.z, 12.0, 0, Config.CarModel, Config.DriveStyle, 8.0, true)
@@ -261,8 +284,7 @@ local function callCabTo(p)
         return false
     end
     if p.here then
-        SetNewWaypoint(p.coords.x, p.coords.y)
-        GMC.notify('Downtown Cab Co.', ('You\'re already at %s - it\'s right here. We put it on your map.'):format(p.label), 'inform')
+        GMC.notify('Downtown Cab Co.', ('You\'re already at %s - it\'s right here.'):format(p.label), 'inform')
         return false
     end
     local veh, driver, blip = spawnCab(GetEntityCoords(PlayerPedId()))

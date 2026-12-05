@@ -167,7 +167,8 @@ local function partyHere(src)
     local t = now()
     local p = pos(src)
     for _, c in ipairs(C.Clubs) do
-        if #(p - c.coords) < 60.0 and GmcTime.IsPartyNight(c.night, t) then return c, GmcTime.PartyDay(t) end
+        -- at the clubhouse door, or inside an indoor clubhouse (gmc_story sets gmcInside)
+        if (Player(src).state.gmcInside == c.id or #(p - c.coords) < 60.0) and GmcTime.IsPartyNight(c.night, t) then return c, GmcTime.PartyDay(t) end
     end
 end
 

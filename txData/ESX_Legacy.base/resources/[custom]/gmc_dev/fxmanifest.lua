@@ -1,0 +1,6 @@
+fx_version 'cerulean'
+game 'gta5'
+lua54 'yes'
+description 'Gentlemen-MC developer tools (console only): look at a spot with a scripted camera, find walls/doors'
+client_script 'client.lua'
+server_script 'server.lua'

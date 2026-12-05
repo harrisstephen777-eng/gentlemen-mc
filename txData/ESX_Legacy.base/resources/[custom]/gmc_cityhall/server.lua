@@ -50,6 +50,19 @@ exports('IssueTempTag', function(src, plate, label, kind)
     return true
 end)
 
+-- The impound lot hands out a fresh temporary tag when the valet picks up an
+-- unregistered vehicle. Returns true if a new tag was issued.
+exports('RenewTempTag', function(plate)
+    local changed = MySQL.update.await('UPDATE gmc_vehicle_papers SET bought_at = ? WHERE plate = ? AND registered = 0', { os.time(), trim(plate) })
+    return (changed or 0) > 0
+end)
+
+-- Unregistered AND the temporary tag has run out (a valid temp tag is still street-legal).
+exports('TagExpired', function(plate)
+    local r = MySQL.single.await('SELECT bought_at, registered FROM gmc_vehicle_papers WHERE plate = ?', { trim(plate) })
+    return r ~= nil and r.registered ~= 1 and r.bought_at + tagSeconds() - os.time() <= 0
+end)
+
 -- The impound won't hand back a vehicle that isn't registered.
 exports('IsUnregistered', function(plate)
     return MySQL.scalar.await('SELECT 1 FROM gmc_vehicle_papers WHERE plate = ? AND registered = 0', { trim(plate) }) ~= nil
@@ -137,8 +150,9 @@ lib.callback.register('gmc_cityhall:pulledOver', function(src, plate, netId, isB
         out.fine = math.min(bank, fine)
         if out.fine > 0 then xPlayer.removeAccountMoney('bank', out.fine, 'Traffic stop fine') end
         out.jailed = C.PullOver.jailSeconds * #out.problems
-        local ok = pcall(function() exports.gmc_law:Jail(src, out.jailed) end)
-        if not ok then out.jailed = 0 end
+        local ok, given = pcall(function() return exports.gmc_law:Jail(src, out.jailed) end)
+        if not ok or not given then out.jailed = 0
+        elseif type(given) == 'number' then out.jailed = given end -- longer for repeat offenders
     end
     print(('[gmc_cityhall] %s pulled over (%s): %s'):format(GetPlayerName(src), plate, #out.problems > 0 and table.concat(out.problems, '+') or 'clean'))
     return out

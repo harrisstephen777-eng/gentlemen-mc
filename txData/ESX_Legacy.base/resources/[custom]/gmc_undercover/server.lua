@@ -61,3 +61,9 @@ RegisterCommand('gmcuc', function(src, args)
         print(('[gmc_undercover] %s %-16s at %.0f, %.0f  disguise: %s'):format(c.id, c.name, p.x, p.y, a.disguise))
     end
 end, true)
+
+-- gmc_story: one of the known undercover cops (id, name), for the club door
+exports('RandomCop', function()
+    local c = C.Cops[math.random(#C.Cops)]
+    return c.id, c.name
+end)

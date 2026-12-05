@@ -215,7 +215,7 @@ local function nearParty()
     local t = GlobalState.gmcTime
     local p = GetEntityCoords(PlayerPedId())
     for _, c in ipairs(C.Clubs) do
-        if #(p - c.coords) < 60.0 and GmcTime.IsPartyNight(c.night, t) then return c end
+        if (LocalPlayer.state.gmcInside == c.id or #(p - c.coords) < 60.0) and GmcTime.IsPartyNight(c.night, t) then return c end
     end
 end
 
@@ -473,7 +473,6 @@ RegisterNetEvent('gmc_turf:clubAttack', function(a)
     end)
     PlaySoundFrontend(-1, 'CHECKPOINT_MISSED', 'HUD_MINI_GAME_SOUNDSET', true)
     say(('%s are hitting the %s clubhouse - %d of them. Defend it!'):format(a.by, a.name, a.attackers), 'error', a.name)
-    SetNewWaypoint(c.x, c.y)
     fightLoop('clubhouse', c, function(ev)
         if ev == 'lost' then say('They wrecked the clubhouse. Brothers got hurt.', 'error', a.name) endFight(false) return 'done' end
         local n = left(W.enemies)
@@ -576,6 +575,7 @@ CreateThread(function()
         -- street sales: D-pad Left next to someone, with product in your stash
         if S and not W and not prompt and hasStock() and not IsPedInAnyVehicle(ped, false) and not GMC.isMenuOpen() then
             local buyer = buyerNearby()
+            OfferShownAt = buyer and GetGameTimer() or OfferShownAt
             if buyer then
                 sleep = 0
                 BeginTextCommandDisplayHelp('STRING')
@@ -589,6 +589,10 @@ CreateThread(function()
         Wait(sleep)
     end
 end)
+
+-- D-pad Left is "offer product" next to a buyer; the phone stays in your pocket then
+OfferShownAt = 0
+exports('OfferingProduct', function() return GetGameTimer() - OfferShownAt < 500 end)
 
 -- ------------------------------------------------------------------ phone "Clubs" app
 local STANCE = { ally = 'allied with %s', patched = 'patched over to %s', enemy = 'ENEMY of %s' }

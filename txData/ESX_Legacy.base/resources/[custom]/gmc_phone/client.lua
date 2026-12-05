@@ -13,9 +13,8 @@ local ALL_APPS = {
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
     { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
-    { id = 'gangs',    label = 'Gangs',    glyph = 'GANG', color = { 190, 35, 45 },   fg = { 255, 255, 255 } },
     { id = 'homes',    label = 'Homes',    glyph = 'HOME', color = { 236, 110, 50 },  fg = { 255, 255, 255 } },
-    { id = 'rides',    label = 'Rides',    glyph = 'RIDE', color = { 120, 60, 200 },  fg = { 255, 255, 255 } }, -- shows once you own a vehicle
+    { id = 'rides',    label = 'Garage',   glyph = 'KEYS', color = { 120, 60, 200 },  fg = { 255, 255, 255 } }, -- your vehicles + Kickstand Valet; shows once you own one
 }
 local APPS = ALL_APPS
 local COLS = 3
@@ -196,9 +195,6 @@ local function mapsRows()
         { label = 'Legion Square Garage', coords = vector3(213.8, -808.5, 31.0) },
         { label = 'The Patch Maker (tattoos)', coords = vector3(322.1, 180.5, 103.6), info = 'Start your own club' },
     })
-    local sale = {}
-    for _, h in ipairs(list) do if not h.owned then sale[#sale + 1] = { label = h.label, coords = h.door, info = ('$%s'):format(commas(h.price)) } end end
-    rows[#rows + 1] = category('Homes for sale', 'Or buy one in the Homes app', sale, 'Nothing for sale')
     if IsWaypointActive() then
         rows[#rows + 1] = { label = 'Clear my route', info = 'Removes the waypoint', act = function() SetWaypointOff() GMC.notify('Maps', 'Route cleared.', 'inform') end }
     end
@@ -245,10 +241,12 @@ local function ridesRows()
         rows[#rows + 1] = { label = ('%s  [%s]'):format(v.name, v.plate), info = status .. paper, dim = v.status == 'impound', more = true,
             sub = function()
                 local opts = {}
-                if v.status == 'garage' then
-                    opts[#opts + 1] = { label = ('Deliver it to me - $%d'):format(fee or 0), info = 'A driver brings it to the nearest road.',
-                        act = function() exports.gmc_property:PhoneDeliver(v.plate) end }
-                elseif v.status == 'out' then
+                local gFee, sFee, iFee = ex('gmc_property', 'ValetFees')
+                local vFee = ({ garage = gFee, out = sFee, impound = iFee })[v.status]
+                opts[#opts + 1] = { label = ('Bring it to me - $%d'):format(vFee or fee or 0),
+                    info = v.status == 'impound' and 'Kickstand Valet pays the impound and rides it to you.' or 'Kickstand Valet rides it to you.',
+                    act = function() exports.gmc_property:PhoneValet(v.plate) end }
+                if v.status == 'out' then
                     opts[#opts + 1] = { label = 'Where is it?', info = 'Marks it on your map', act = function() exports.gmc_property:PhoneLocate(v.plate) end }
                 else
                     opts[#opts + 1] = { label = 'Route to the impound lot', info = ('Release fee $%d%s'):format(impound and impound.fee or 0, p and not p.registered and ' - register it at City Hall first' or ''),
@@ -262,7 +260,7 @@ local function ridesRows()
             end }
     end
     if #rows == 0 then rows[1] = { label = 'No vehicles yet', info = 'Buy one at Earl\'s Used Bikes' } end
-    return rows, 'Your bikes and cars: papers, delivery, find them.'
+    return rows, 'Pick a vehicle: Kickstand Valet brings it to you, or find it on the map.'
 end
 
 local hasRides = false
@@ -321,7 +319,8 @@ local function openApp(a)
             local went = 0
             for _, h in ipairs(t.history) do if h.status == 'attended' then went = went + 1 end end
             rows[#rows + 1] = { label = 'Past parties', info = ('Went to %d of the last %d'):format(went, #t.history), big = true }
-            for _, h in ipairs(t.history) do
+            for i, h in ipairs(t.history) do
+                if i > 5 then break end
                 local mark = ({ attended = 'WENT', missed = 'MISSED', tonight = 'TONIGHT' })[h.status] or h.status
                 rows[#rows + 1] = { label = ('%s  -  %s'):format(mark, h.club),
                     info = h.date .. (h.holiday and ('  (' .. h.holiday .. ')') or ''), dim = h.status == 'missed' }
@@ -339,19 +338,23 @@ local function openApp(a)
                 end
             end
         end
-        info = 'Who runs the city, your stash, and where you stand with each club.'
-    elseif a.id == 'gangs' then
         if GetResourceState('gmc_gangs') == 'started' then
-            local ok, r = pcall(function() return exports.gmc_gangs:PhoneRows() end)
-            if ok and r then
-                for _, row in ipairs(r) do
-                    local id = row.id
-                    rows[#rows + 1] = { label = row.label, info = row.info, dim = row.dim,
-                        act = id and function() exports.gmc_gangs:PhoneSelect(id) end or nil }
-                end
-            end
+            rows[#rows + 1] = { label = 'Street gangs', info = 'Their orders, their hoods, who wants you dead', more = true,
+                sub = function()
+                    local g = {}
+                    local ok, r = pcall(function() return exports.gmc_gangs:PhoneRows() end)
+                    if ok and r then
+                        for _, row in ipairs(r) do
+                            local id = row.id
+                            g[#g + 1] = { label = row.label, info = row.info, dim = row.dim,
+                                act = id and function() exports.gmc_gangs:PhoneSelect(id) end or nil }
+                        end
+                    end
+                    if #g == 0 then g[1] = { label = 'No signal', info = 'Try again in a moment.' } end
+                    return { title = 'Street gangs', rows = g, info = 'Gangs buy product from the clubs. Fill their orders and they ride with you.' }
+                end }
         end
-        info = 'The street gangs buy their product from the clubs. Fill their orders and they ride with you.'
+        info = 'Clubs, street gangs, your stash - and where you stand with everyone.'
     end
     app = { id = a.id, title = a.label, color = a.color, fg = a.fg, rows = rows, sel = 1, top = 1, info = info,
         pickable = a.id ~= 'bank', stack = {} }
@@ -561,6 +564,26 @@ exports('Open', open)
 exports('Close', close)
 exports('IsOpen', function() return isOpen end)
 RegisterCommand('phone', function() if isOpen then close() else open() end end, false)
+
+-- D-pad Left is also "offer product" when a buyer is next to you (gmc_turf): that wins.
+local function offering()
+    if GetResourceState('gmc_turf') ~= 'started' then return false end
+    local ok, yes = pcall(function() return exports.gmc_turf:OfferingProduct() end)
+    return ok and yes
+end
+
+-- D-pad Left (Q on keyboard, control 52) pulls the phone out. B puts it away.
+CreateThread(function()
+    while true do
+        Wait(0)
+        if not isOpen and not closing and IsControlJustReleased(0, 52)
+            and not IsPauseMenuActive() and not GMC.isMenuOpen()
+            and UpdateOnscreenKeyboard() ~= 0 and not IsEntityDead(PlayerPedId())
+            and GetGameTimer() - (closedAt or 0) > 400 and not offering() then
+            open()
+        end
+    end
+end)
 
 AddEventHandler('onResourceStop', function(res)
     if res == GetCurrentResourceName() and prop and DoesEntityExist(prop) then DeleteEntity(prop) end

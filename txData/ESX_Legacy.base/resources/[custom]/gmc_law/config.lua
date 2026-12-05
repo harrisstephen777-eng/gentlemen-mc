@@ -19,7 +19,7 @@ Config.CuffSeconds = 4
 
 -- CONSEQUENCES per wanted star
 Config.FinePerStar = 500           -- bank
-Config.JailMinutesPerStar = 2      -- real minutes, only counts down while you're online
+Config.JailMinutesPerStar = 20     -- real minutes per star (was 2; user asked for 10x), only counts down while you're online
 Config.DeathFineMultiplier = 1.0   -- dying while wanted: the fine still applies, no jail
 Config.ConfiscateWeapons = true    -- arrested = guns taken
 
@@ -28,4 +28,12 @@ Config.Jail = {
     yard = vector4(1691.6, 2565.7, 45.56, 180.0),
     radius = 70.0,
     release = vector4(1846.0, 2585.8, 45.67, 270.0), -- outside the front gate
+}
+
+-- REPEAT OFFENDERS: every arrest goes on your record and makes the next sentence longer.
+-- Sentence x (1 + perPrior x priors), up to maxMultiplier. A clean stretch wipes the record.
+Config.Record = {
+    perPrior = 0.5,          -- 2nd arrest x1.5, 3rd x2, 4th x2.5 ...
+    maxMultiplier = 4.0,
+    cleanAfterDays = 7,      -- real days with no arrest -> record wiped
 }

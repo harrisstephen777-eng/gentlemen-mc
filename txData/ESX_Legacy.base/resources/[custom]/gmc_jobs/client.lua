@@ -166,7 +166,6 @@ local function spawnBrokenCar()
     shift.carBlip = AddBlipForEntity(car)
     SetBlipSprite(shift.carBlip, shift.job.type == 'tow' and 68 or 446)
     SetBlipColour(shift.carBlip, 5)
-    SetBlipRoute(shift.carBlip, true)
 end
 
 -- Main loop ------------------------------------------------------------------

@@ -114,27 +114,71 @@ Config.Arc1 = {
         .. 'no club wears you yet. Or tell him you want to **start your own club**.\n\n'
         .. 'No ride? Open the **phone** (D-pad Up > Phone) and **call a cab**.',
     clubsIntro = 'Five motorcycle clubs run this city - and a sixth, the **Grim Wardens**, runs all of them from their compound. The clubhouses are **on your map**.\n\n'
-        .. 'Each club\'s leader is only at the clubhouse on that club\'s party night, **20:00 - 04:00**:\n'
+        .. 'Every clubhouse is open all day, every day - the leader and some members are always around. Each club throws its party one night a week, **20:00 - 04:00**:\n'
         .. '- Rust Devils MC: **Tuesday**\n- Iron Saints MC: **Thursday**\n- Black Vultures MC: **Friday**\n'
         .. '- Steel Pilgrims MC: **Saturday**\n- Coyote Kings MC: **Sunday**\n\n'
-        .. '**Nobody owes you a patch.** Show up at their parties, do business with them, be around. '
+        .. '**Nobody owes you a patch.** Stop by, show up at their parties, do business with them, be around. '
         .. 'When a club decides it wants you, its leader will reach out - which club that is, is up to them. Check phone > Clubs to see where you stand.',
     joinRep = 5,
     clubhouseBlip = { sprite = 492, colour = 4, scale = 0.9 }, -- 492 = biker clubhouse icon
+    -- members hanging around the clubhouse any time of day (vanilla peds)
+    dayCrowd = {
+        { model = `a_m_m_salton_02`, scenario = 'WORLD_HUMAN_SMOKING', offset = vector3(2.5, 2.5, 0.0) },
+        { model = `a_m_y_salton_01`, scenario = 'WORLD_HUMAN_STAND_MOBILE', offset = vector3(-2.5, 2.0, 0.0) },
+    },
     -- party-goers spawned around each leader on party night (vanilla peds)
     partyCrowd = {
-        { model = `a_m_y_hippy_01`, scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(3.0, 2.0, 0.0) },
-        { model = `a_m_m_salton_01`, scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-2.5, 3.0, 0.0) },
-        { model = `a_f_y_hippie_01`, scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(1.0, 4.5, 0.0) },
+        { model = `a_m_y_hippy_01`,     scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(3.0, 2.0, 0.0) },
+        { model = `a_m_m_salton_01`,    scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-2.5, 3.0, 0.0) },
+        { model = `a_f_y_hippie_01`,    scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(1.0, 4.5, 0.0) },
+        { model = `a_m_m_salton_02`,    scenario = 'WORLD_HUMAN_SMOKING_POT', offset = vector3(4.5, 5.0, 0.0) },
+        { model = `a_f_y_rurmeth_01`,   scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(-1.0, 6.0, 0.0) },
+        { model = `a_m_m_hillbilly_02`, scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-4.0, 5.5, 0.0) },
+        { model = `a_m_y_salton_01`,    scenario = 'WORLD_HUMAN_CHEERING', offset = vector3(2.0, 7.0, 0.0) },
+        { model = `a_f_m_salton_01`,    scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(5.5, 2.5, 0.0) },
     },
-    partyBikes = { `bagger`, `hexer` },
+    partyBikes = { `bagger`, `hexer`, `daemon`, `zombiea`, `wolfsbane` },
+    -- The two GTA Online biker clubhouse interiors (loaded by bob74_ipl). A club with
+    -- 'inside = n' has its door at 'coords' (bikes + a couple of members out front);
+    -- walking in puts you in interior n with the leader and the crew.
+    -- entry = where you stand after walking in (checked in game 2026-12-05).
+    interiors = {
+        [1] = { entry = vector4(1120.96, -3152.57, -37.06, 90.0), leader = vector4(1116.6, -3152.6, -37.06, 270.0) },
+        -- interior 2 is the garage: bikes up on the shop floor, guys working on them
+        [2] = { entry = vector4(998.48, -3164.71, -38.90, 270.0), leader = vector4(1004.5, -3164.7, -38.90, 90.0),
+                bikes = { vector4(1003.0, -3169.0, -38.90, 0.0), vector4(1006.5, -3169.0, -38.90, 0.0) } },
+    },
+    -- Biker women (the Lost MC girl model, leather + tattoos) and guys working on bikes.
+    -- Placed by the club's door / leader; more women on party night.
+    women = {
+        day   = { { scenario = 'WORLD_HUMAN_SMOKING' } },
+        party = { { scenario = 'WORLD_HUMAN_PARTYING' }, { scenario = 'WORLD_HUMAN_DRINKING' }, { scenario = 'WORLD_HUMAN_SMOKING' } },
+        model = `g_f_y_lost_01`,
+    },
+    mechanics = { day = 2, party = 1, scenarios = { 'CODE_HUMAN_MEDIC_KNEEL', 'CODE_HUMAN_MEDIC_KNEEL' } },
+    -- members inside on a normal day / on party night (offsets from the leader: x = his right, y = in front of him)
+    insideCrowd = {
+        { model = `a_m_m_salton_02`, scenario = 'WORLD_HUMAN_SMOKING', offset = vector3(1.8, 0.8, 0.0) },
+        { model = `a_m_y_salton_01`, scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-1.8, 0.6, 0.0) },
+        { model = `g_f_y_lost_01`, scenario = 'WORLD_HUMAN_SMOKING', offset = vector3(0.9, 2.0, 0.0) },
+    },
+    insidePartyCrowd = {
+        { model = `a_m_y_hippy_01`,     scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(1.8, 0.8, 0.0) },
+        { model = `a_m_m_salton_01`,    scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(-1.8, 0.6, 0.0) },
+        { model = `g_f_y_lost_01`,      scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(2.2, -1.5, 0.0) },
+        { model = `a_m_m_salton_02`,    scenario = 'WORLD_HUMAN_SMOKING_POT', offset = vector3(-2.2, -1.5, 0.0) },
+        { model = `g_f_y_lost_01`,      scenario = 'WORLD_HUMAN_DRINKING', offset = vector3(0.8, -2.8, 0.0) },
+        { model = `a_m_y_salton_01`,    scenario = 'WORLD_HUMAN_CHEERING', offset = vector3(-0.8, -2.8, 0.0) },
+        { model = `g_f_y_lost_01`,      scenario = 'WORLD_HUMAN_PARTYING', offset = vector3(0.9, 2.0, 0.0) },
+    },
     -- First meeting with each leader. No club takes you in on the spot:
     -- invitations come later (gmc_turf), from how much you show up for them.
     clubs = {
         {
             id = 'rust_devils', night = 2, club = 'Rust Devils MC', leader = 'Mama Jo', title = 'President, Rust Devils MC',
             model = `a_f_m_salton_01`, scenario = 'WORLD_HUMAN_SMOKING',
-            coords = vector4(722.0, -1072.0, 22.2, 180.0), -- behind the paint & spray, La Mesa (they run it)
+            -- La Mesa clubhouse (GTA Online clubhouse door, measured in game 2026-12-05): door -> clubhouse interior 2
+            coords = vector4(939.6, -1458.0, 30.45, 180.0), inside = 2,
             bike = `zombiea`,
             dialog = 'A gray-haired woman in a greasy cut looks at your blank vest and laughs.\n\n'
                 .. '"Prospect, huh? We run the paint shop. Half the bikes that roll in here got lifted off other riders - '
@@ -145,7 +189,8 @@ Config.Arc1 = {
         {
             id = 'iron_saints', night = 4, club = 'Iron Saints MC', leader = 'Rusty', title = 'President, Iron Saints MC',
             model = `a_m_m_salton_02`, scenario = 'WORLD_HUMAN_DRINKING',
-            coords = vector4(127.9, -1298.5, 29.2, 210.0), -- strip club lot, Strawberry
+            -- Rancho clubhouse, side door of the Hayes Auto building (GTA Online clubhouse door, measured 2026-12-05) -> interior 1
+            coords = vector4(273.3, -1825.2, 25.9, 38.7), inside = 1,
             bike = `hexer`,
             dialog = 'A wiry old biker blocks your way before you get close.\n\n'
                 .. '"Blank vest. Cute. Saints don\'t take walk-ins - you get vouched for or you get lost."\n\n'
@@ -155,10 +200,10 @@ Config.Arc1 = {
         {
             id = 'black_vultures', night = 5, club = 'Black Vultures MC', leader = 'Skeeter', title = 'Black Vultures MC',
             model = `a_m_y_methhead_01`, scenario = 'WORLD_HUMAN_SMOKING_POT',
-            coords = vector4(-1200.0, -1570.0, 4.6, 120.0), -- Vespucci Beach
+            coords = vector4(1997.5, 3060.1, 47.0, 260.0), -- roadhouse biker bar parking lot, Sandy Shores (Route 68) - measured in game
             bike = `zombiea`,
             dialog = 'Skeeter grins with half his teeth. "Fresh meat!"\n\n'
-                .. '"We lean on the corner stores on Grove, take a cut, and anybody who don\'t pay gets their window busted. '
+                .. '"We lean on every gas station and liquor store up Route 68, take a cut, and anybody who don\'t pay gets their window busted. '
                 .. 'Old ladies pay the fastest."\n\n'
                 .. '"Come party with us a few times. If the boys like you, we\'ll talk."',
             button = 'Maybe',
@@ -166,7 +211,8 @@ Config.Arc1 = {
         {
             id = 'coyote_kings', night = 0, club = 'Coyote Kings MC', leader = 'Bishop', title = 'President, Coyote Kings MC',
             model = `a_m_m_og_boss_01`, scenario = 'WORLD_HUMAN_DRINKING',
-            coords = vector4(-1388.0, -586.0, 30.2, 30.0), -- Del Perro, by the club on the boulevard
+            -- Del Perro Beach clubhouse (GTA Online clubhouse door, measured 2026-12-05) -> interior 1
+            coords = vector4(-1478.3, -950.4, 9.3, 0.0), inside = 1,
             bike = `daemon`,
             dialog = 'A big man in a pressed cut hears you out.\n\n'
                 .. '"You seem all right. But the Kings are picky - we keep our numbers tight. '

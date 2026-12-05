@@ -136,3 +136,9 @@ AddEventHandler('onResourceStop', function(res)
     if res ~= GetCurrentResourceName() then return end
     for id in pairs(spawned) do despawn(id) end
 end)
+
+-- gmc_story: an undercover cop trying to get into a club party (same face and clothes as on the street)
+exports('CopModel', function(id) return COP[id] and COP[id].model or nil end)
+exports('DressAs', function(ped, id)
+    if COP[id] then dress(ped, COP[id], { disguise = 'none' }) end
+end)

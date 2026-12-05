@@ -14,7 +14,7 @@ function SkinChanger:RequestModel(model)
     RequestModel(model)
 
     -- GMC 2026-12-03: was an unbounded wait (black screen forever if the model
-    -- never loads). Keep requesting, log every 10s, give up after 60s.
+    -- never loads). Keep requesting, log every 10s, give up after 120s.
     local t0 = GetGameTimer()
     local lastNote = t0
     while not HasModelLoaded(model) do
@@ -24,8 +24,8 @@ function SkinChanger:RequestModel(model)
             lastNote = GetGameTimer()
             print(('[skinchanger] still loading model %s (%ds)'):format(model, math.floor((lastNote - t0) / 1000)))
         end
-        if GetGameTimer() - t0 > 60000 then
-            print(('[skinchanger] ERROR: model %s failed to load after 60s'):format(model))
+        if GetGameTimer() - t0 > 120000 then
+            print(('[skinchanger] ERROR: model %s failed to load after 120s'):format(model))
             break
         end
     end

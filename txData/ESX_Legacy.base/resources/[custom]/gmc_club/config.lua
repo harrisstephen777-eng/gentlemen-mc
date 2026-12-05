@@ -5,11 +5,11 @@ Config = {}
 -- you, and that depends on how much you show up for them (gmc_turf).
 -- grim_wardens is the dominant club: it only takes officers of another club.
 Config.Clubs = {
-    rust_devils    = { name = 'Rust Devils MC',    leader = 'Mama Jo', clubhouse = { x = 722.0,   y = -1072.0, z = 22.2,  w = 180.0 } },
-    iron_saints    = { name = 'Iron Saints MC',    leader = 'Rusty',   clubhouse = { x = 127.9,   y = -1298.5, z = 29.2,  w = 210.0 } },
-    black_vultures = { name = 'Black Vultures MC', leader = 'Skeeter', clubhouse = { x = -1200.0, y = -1570.0, z = 4.6,   w = 120.0 } },
+    rust_devils    = { name = 'Rust Devils MC',    leader = 'Mama Jo', clubhouse = { x = 939.6,   y = -1458.0, z = 30.45, w = 180.0 } },
+    iron_saints    = { name = 'Iron Saints MC',    leader = 'Rusty',   clubhouse = { x = 273.3,   y = -1825.2, z = 25.9,  w = 38.7 } },
+    black_vultures = { name = 'Black Vultures MC', leader = 'Skeeter', clubhouse = { x = 1997.5, y = 3060.1, z = 47.0,   w = 260.0 } },
     steel_pilgrims = { name = 'Steel Pilgrims MC', leader = 'Deacon',  clubhouse = { x = 982.0,   y = -103.5,  z = 74.8,  w = 225.0 } },
-    coyote_kings   = { name = 'Coyote Kings MC',   leader = 'Bishop',  clubhouse = { x = -1388.0, y = -586.0,  z = 30.2,  w = 30.0 } },
+    coyote_kings   = { name = 'Coyote Kings MC',   leader = 'Bishop',  clubhouse = { x = -1478.3, y = -950.4,  z = 9.3,   w = 0.0 } },
     grim_wardens   = { name = 'Grim Wardens MC',   leader = 'Big Abe', clubhouse = { x = -455.0,  y = -1705.0, z = 18.8,  w = 90.0 } },
 }
 Config.ClubName = 'Club' -- fallback label only

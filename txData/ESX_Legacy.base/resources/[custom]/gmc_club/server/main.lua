@@ -32,6 +32,8 @@ local function memberView(identifier)
         nextRep = nextRep,
         nextLabel = nextRep and Config.Ranks[m.rank + 1].label or nil,
         stash = stashId(m.club),
+        strikes = m.strikes or 0,
+        churchReady = m.rank == Config.PatchedRank - 1 and m.rep >= math.max(Config.PatchRepRequired, m.voteAfter or 0),
     }
 end
 
@@ -60,9 +62,10 @@ local function saveMember(identifier)
         MySQL.update('DELETE FROM gmc_members WHERE identifier = ?', { identifier })
         return
     end
-    MySQL.insert([[INSERT INTO gmc_members (identifier, name, club_id, rank_level, rep) VALUES (?, ?, ?, ?, ?)
-        ON DUPLICATE KEY UPDATE name = VALUES(name), club_id = VALUES(club_id), rank_level = VALUES(rank_level), rep = VALUES(rep)]],
-        { identifier, m.name, m.club, m.rank, m.rep })
+    MySQL.insert([[INSERT INTO gmc_members (identifier, name, club_id, rank_level, rep, strikes, vote_after) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE name = VALUES(name), club_id = VALUES(club_id), rank_level = VALUES(rank_level), rep = VALUES(rep),
+        strikes = VALUES(strikes), vote_after = VALUES(vote_after)]],
+        { identifier, m.name, m.club, m.rank, m.rep, m.strikes or 0, m.voteAfter or 0 })
 end
 
 local function rankOf(src)
@@ -119,8 +122,14 @@ end
 local function autoPromote(identifier)
     local m = members[identifier]
     if not m then return end
-    while Config.RankRep[m.rank + 1] and m.rep >= Config.RankRep[m.rank + 1] do
+    while Config.RankRep[m.rank + 1] and m.rep >= Config.RankRep[m.rank + 1] and m.rank + 1 ~= Config.PatchedRank do
         applyRank('admin', identifier, m.rank + 1)
+    end
+    -- a prospect is never just handed a patch: the members vote on it at church
+    if m.rank == Config.PatchedRank - 1 and m.rep >= math.max(Config.PatchRepRequired, m.voteAfter or 0) and not m.churchTold then
+        m.churchTold = true
+        local leader = Config.Clubs[m.club] and Config.Clubs[m.club].leader or 'The president'
+        notifyIdentifier(identifier, ('The members have been talking about you. %s wants you at the clubhouse - church is being called.'):format(leader), 'success')
     end
 end
 
@@ -138,6 +147,47 @@ end
 
 -- Other resources (story missions, turf, supply runs) call these.
 exports('AddRep', addRep)
+
+-- A prospect who lets a cop into the clubhouse gets a strike. Two and they're out.
+exports('AddStrike', function(identifier, why)
+    local m = members[identifier]
+    if not m or m.rank >= Config.PatchedRank then return false end
+    m.strikes = (m.strikes or 0) + 1
+    if m.strikes >= 2 then
+        notifyIdentifier(identifier, (why or 'You let the law in again.') .. ' That was your second strike. Take your stuff and go.', 'error')
+        members[identifier] = nil
+        saveMember(identifier)
+        pushToIdentifier(identifier)
+        return 'out'
+    end
+    saveMember(identifier)
+    notifyIdentifier(identifier, "That's a strike against you, prospect. One more and you're out of the club.", 'warning')
+    pushToIdentifier(identifier)
+    return 'strike'
+end)
+
+-- Church: the members vote on patching in a prospect. Returns
+-- { pass = bool, yes = n, no = n } or nil, reason. Six members vote.
+exports('ChurchVote', function(identifier)
+    local m = members[identifier]
+    if not m or m.rank ~= Config.PatchedRank - 1 then return nil, 'Only a prospect gets voted on.' end
+    local need = math.max(Config.PatchRepRequired, m.voteAfter or 0)
+    if m.rep < need then return nil, ('Not yet. Keep working (%d / %d rep).'):format(m.rep, need) end
+    -- every member who doesn't trust you yet is a "no": strikes and a thin record cost votes
+    local no = (m.strikes or 0) * 2 + (m.rep < need + 20 and math.random(0, 1) or 0)
+    no = math.min(6, no)
+    local pass = no <= 2
+    m.churchTold = nil
+    if pass then
+        applyRank('admin', identifier, Config.PatchedRank)
+    else
+        m.voteAfter = m.rep + 25
+        saveMember(identifier)
+        notifyIdentifier(identifier, ("The vote went against you. Earn %d more rep and they'll vote again."):format(25), 'warning')
+        pushToIdentifier(identifier)
+    end
+    return { pass = pass, yes = 6 - no, no = no }
+end)
 exports('GetMember', function(identifier) return memberView(identifier) end)
 exports('ClubName', clubName)
 
@@ -186,9 +236,12 @@ MySQL.ready(function()
         setting_value TEXT NOT NULL
     )]])
 
-    for _, row in ipairs(MySQL.query.await('SELECT identifier, name, club_id, rank_level, rep FROM gmc_members') or {}) do
+    MySQL.query.await('ALTER TABLE gmc_members ADD COLUMN IF NOT EXISTS strikes TINYINT NOT NULL DEFAULT 0')
+    MySQL.query.await('ALTER TABLE gmc_members ADD COLUMN IF NOT EXISTS vote_after INT NOT NULL DEFAULT 0')
+    for _, row in ipairs(MySQL.query.await('SELECT identifier, name, club_id, rank_level, rep, strikes, vote_after FROM gmc_members') or {}) do
         if Config.Ranks[row.rank_level] and Config.Clubs[row.club_id] then
-            members[row.identifier] = { name = row.name, club = row.club_id, rank = row.rank_level, rep = row.rep }
+            members[row.identifier] = { name = row.name, club = row.club_id, rank = row.rank_level, rep = row.rep,
+                strikes = row.strikes, voteAfter = row.vote_after }
         end
     end
 

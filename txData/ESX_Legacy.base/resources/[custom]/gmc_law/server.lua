@@ -27,7 +27,39 @@ local function startJail(src, identifier, seconds)
     TriggerClientEvent('gmc_law:jail', src, seconds)
 end
 
+-- Criminal record: repeat offenders do longer time.
+-- Returns the sentence to serve, which offense this is (1 = first), and the multiplier.
+local function sentence(identifier, baseSeconds)
+    local R = Config.Record
+    local now = os.time()
+    local row = MySQL.single.await('SELECT arrests, last_arrest FROM gmc_record WHERE identifier = ?', { identifier })
+    local priors = row and row.arrests or 0
+    if row and now - row.last_arrest > R.cleanAfterDays * 86400 then priors = 0 end
+    local mult = math.min(R.maxMultiplier, 1.0 + R.perPrior * priors)
+    MySQL.insert.await('INSERT INTO gmc_record (identifier, arrests, last_arrest) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE arrests = VALUES(arrests), last_arrest = VALUES(last_arrest)',
+        { identifier, priors + 1, now })
+    return math.floor(baseSeconds * mult), priors + 1, mult
+end
+
+local function ordinal(n)
+    local s = ({ 'st', 'nd', 'rd' })[n % 10]
+    if not s or (n % 100 >= 11 and n % 100 <= 13) then s = 'th' end
+    return n .. s
+end
+
+local function tellRecord(src, offense, mult)
+    if offense > 1 then
+        TriggerClientEvent('gmc_basics:notify', src, { title = 'Judge', type = 'error', duration = 10000,
+            description = ('%s offense. Repeat offenders do more time: your sentence is x%.1f.'):format(ordinal(offense), mult) })
+    end
+end
+
 MySQL.ready(function()
+    MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_record (
+        identifier VARCHAR(60) NOT NULL PRIMARY KEY,
+        arrests INT NOT NULL DEFAULT 0,
+        last_arrest INT NOT NULL DEFAULT 0
+    )]])
     MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_jail (
         identifier VARCHAR(60) NOT NULL PRIMARY KEY,
         remaining INT NOT NULL
@@ -65,10 +97,18 @@ lib.callback.register('gmc_law:arrest', function(src, stars)
             end
         end
     end
-    local seconds = stars * Config.JailMinutesPerStar * 60
+    local seconds, offense, mult = sentence(xPlayer.identifier, stars * Config.JailMinutesPerStar * 60)
     startJail(src, xPlayer.identifier, seconds)
+    tellRecord(src, offense, mult)
     print(('[gmc_law] %s arrested (%d stars): fine $%d, %ds jail, %d weapons taken'):format(xPlayer.getName(), stars, fine, seconds, confiscated))
     return { fine = fine, seconds = seconds, confiscated = confiscated }
+end)
+
+-- How many arrests are on someone's record right now (for the phone / other scripts)
+exports('Priors', function(identifier)
+    local row = MySQL.single.await('SELECT arrests, last_arrest FROM gmc_record WHERE identifier = ?', { identifier })
+    if not row or os.time() - row.last_arrest > Config.Record.cleanAfterDays * 86400 then return 0 end
+    return row.arrests
 end)
 
 lib.callback.register('gmc_law:jailRemaining', function(src)
@@ -117,6 +157,8 @@ end, true)
 exports('Jail', function(src, seconds)
     local xPlayer = ESX.GetPlayerFromId(src)
     if not xPlayer or jailed[src] then return false end
-    startJail(src, xPlayer.identifier, math.floor(seconds))
-    return true
+    local total, offense, mult = sentence(xPlayer.identifier, math.floor(seconds))
+    startJail(src, xPlayer.identifier, total)
+    tellRecord(src, offense, mult)
+    return total -- the sentence actually given
 end)

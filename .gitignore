@@ -18,3 +18,7 @@ server.cfg
 *.key
 *.crt
 cache/
+
+# Local backups and dev dumps
+*.bak*
+deco_*.txt

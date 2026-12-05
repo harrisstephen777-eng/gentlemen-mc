@@ -10,11 +10,11 @@ Config.Home = { id = 'grim_wardens', name = 'Grim Wardens MC', leader = 'Big Abe
 -- The other clubs (same ids as gmc_story). They party at their clubhouse on
 -- their night (and every holiday) - that's where you do business with them.
 Config.Clubs = {
-    { id = 'rust_devils',    name = 'Rust Devils MC',    coords = vector3(722.0, -1072.0, 22.2),  night = 2 },
-    { id = 'iron_saints',    name = 'Iron Saints MC',    coords = vector3(127.9, -1298.5, 29.2),  night = 4 },
-    { id = 'black_vultures', name = 'Black Vultures MC', coords = vector3(-1200.0, -1570.0, 4.6), night = 5 },
+    { id = 'rust_devils',    name = 'Rust Devils MC',    coords = vector3(939.6, -1458.0, 30.45), night = 2 },
+    { id = 'iron_saints',    name = 'Iron Saints MC',    coords = vector3(273.3, -1825.2, 25.9),  night = 4 },
+    { id = 'black_vultures', name = 'Black Vultures MC', coords = vector3(1997.5, 3060.1, 47.0), night = 5 },
     { id = 'steel_pilgrims', name = 'Steel Pilgrims MC', coords = vector3(982.0, -103.5, 74.8),   night = 6 },
-    { id = 'coyote_kings',   name = 'Coyote Kings MC',   coords = vector3(-1388.0, -586.0, 30.2), night = 0 },
+    { id = 'coyote_kings',   name = 'Coyote Kings MC',   coords = vector3(-1478.3, -950.4, 9.3),  night = 0 },
 }
 
 -- The compound: the scrapyard in La Puerta, behind its fence.

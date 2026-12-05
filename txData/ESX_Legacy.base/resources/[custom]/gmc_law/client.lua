@@ -183,7 +183,9 @@ CreateThread(function()
         local wanted = GetPlayerWantedLevel(PlayerId())
 
         -- hands up works any time (hold X on foot)
-        setHandsUp(onFoot and not busy and jailRemaining == 0 and IsControlPressed(0, Config.SurrenderControl))
+        local holding = IsControlPressed(0, Config.SurrenderControl) or IsControlPressed(0, 45) or IsDisabledControlPressed(0, 45)
+        setHandsUp(onFoot and not busy and jailRemaining == 0 and holding)
+        SetEveryoneIgnorePlayer(PlayerId(), handsUp and wanted > 0) -- hands up: nobody shoots you
 
         if wanted > 0 and onFoot and not busy and jailRemaining == 0 then
             local copDist = nearestCopDistance()
@@ -203,7 +205,7 @@ CreateThread(function()
                 setHandsUp(false)
                 arrest(wanted)
             elseif surrenderMs == 0 and copDist <= Config.CopSeeRange then
-                GMC.prompt('Wanted - hold [X] to put your hands up and surrender')
+                GMC.prompt('Wanted - hold X (or D-pad Down) to put your hands up and surrender')
             elseif surrenderMs == 0 then
                 GMC.prompt(nil)
             end
@@ -234,3 +236,6 @@ RegisterNetEvent('gmc_law:debugHeal', function()
     GMC.prompt(nil)
     GMC.notify('Patched up', 'You\'re back on your feet.', 'success', 8000)
 end)
+
+-- for gmc_prison (inmates, guards, yard turf)
+exports('InJail', function() return jailRemaining > 0 end)

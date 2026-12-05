@@ -61,7 +61,6 @@ local function setBlip(coords, label, sprite, colour)
     removeBlips()
     blip = AddBlipForCoord(coords.x, coords.y, coords.z)
     SetBlipSprite(blip, sprite or 478) SetBlipColour(blip, colour or 5) SetBlipScale(blip, 1.0)
-    SetBlipRoute(blip, true) SetBlipRouteColour(blip, colour or 5)
     BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName(label) EndTextCommandSetBlipName(blip)
 end
 
@@ -69,6 +68,11 @@ local function refresh()
     local r = lib.callback.await('gmc_supply:info', false)
     O = r and r.order or nil
     return r
+end
+
+-- Only when the player asks for it (phone): GPS route to the current marker.
+local function routeToBlip()
+    if blip and DoesBlipExist(blip) then local c = GetBlipCoords(blip) SetNewWaypoint(c.x, c.y) end
 end
 
 local function track()
@@ -336,7 +340,7 @@ exports('Menu', function()
             { label = statusText(O), value = 'route', description = O.status ~= 'waiting' and 'Set the route' or 'They\'ll call when it\'s ready.' },
             { label = 'Walk away from it', value = 'drop', description = 'The product and the money are gone.' },
         })
-        if pick == 'route' then track()
+        if pick == 'route' then track() routeToBlip()
         elseif pick == 'drop' then lib.callback.await('gmc_supply:lost', false, 'cancel') O = nil clearScene() track() say('You walked away from the shipment.', 'warning') end
         return
     end
@@ -375,7 +379,7 @@ end)
 exports('PhoneSelect', function()
     refresh()
     if not O then return end
-    if O.status == 'waiting' then say(statusText(O)) else track() say('Route set.', 'success') end
+    if O.status == 'waiting' then say(statusText(O)) else track() routeToBlip() say('Route set.', 'success') end
 end)
 
 AddEventHandler('onResourceStop', function(res)
