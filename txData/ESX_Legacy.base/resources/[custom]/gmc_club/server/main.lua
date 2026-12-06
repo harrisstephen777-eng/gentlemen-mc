@@ -352,3 +352,11 @@ end)
 
 -- gmc_gangs: where a club's clubhouse is
 exports('ClubhouseOf', function(clubId) return clubhouseOf(clubId) end)
+
+
+-- your rank (and whether you're in a club) - the client makes high ranks harder to put down (2026-12-05)
+lib.callback.register('gmc_club:myRank', function(src)
+    local x = ESX.GetPlayerFromId(src)
+    local m = x and members[x.identifier]
+    return m and m.rank or -1
+end)

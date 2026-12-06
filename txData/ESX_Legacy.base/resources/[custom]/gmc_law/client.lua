@@ -239,3 +239,60 @@ end)
 
 -- for gmc_prison (inmates, guards, yard turf)
 exports('InJail', function() return jailRemaining > 0 end)
+
+-- ===========================================================================
+-- CHECK IN AT THE HOSPITAL (2026-12-05): walk up to the front desk, press D-pad Right,
+-- get treated (screen goes dark for a moment) and walk out at full health.
+-- ===========================================================================
+local function checkIn()
+    local ped = PlayerPedId()
+    if GetPlayerWantedLevel(PlayerId()) > 0 then
+        GMC.notify('Front desk', 'The police are looking for you - they\'ll be waiting in the lobby. Lose them first.', 'error')
+        return
+    end
+    local ok, paid, label = lib.callback.await('gmc_law:checkIn', false)
+    if not ok then GMC.notify('Front desk', paid or 'Not now.', 'error') return end
+    DoScreenFadeOut(800)
+    while not IsScreenFadedOut() do Wait(50) end
+    FreezeEntityPosition(ped, true)
+    local endAt = GetGameTimer() + Config.CheckIn.seconds * 1000
+    while GetGameTimer() < endAt do
+        DrawRect(0.5, 0.5, 1.0, 1.0, 0, 0, 0, 255)
+        SetTextFont(4) SetTextScale(0.0, 0.8) SetTextColour(255, 255, 255, 255) SetTextCentre(true)
+        BeginTextCommandDisplayText('STRING')
+        AddTextComponentSubstringPlayerName(('%s - getting patched up...'):format(label or 'Hospital'))
+        EndTextCommandDisplayText(0.5, 0.45)
+        DoScreenFadeIn(0)
+        Wait(0)
+    end
+    SetEntityHealth(ped, GetEntityMaxHealth(ped))
+    ClearPedBloodDamage(ped)
+    ResetPedVisibleDamage(ped)
+    FreezeEntityPosition(ped, false)
+    GMC.notify(label or 'Hospital', paid > 0 and ('You\'re patched up. The bill was $%d.'):format(paid) or 'You\'re patched up. You couldn\'t pay - they treated you anyway.', 'success')
+end
+
+CreateThread(function()
+    local shown = false
+    while true do
+        local sleep = 750
+        local ped = PlayerPedId()
+        local near = false
+        if jailRemaining <= 0 and not IsEntityDead(ped) and not IsPedInAnyVehicle(ped, false) and not GMC.isMenuOpen() then
+            local p = GetEntityCoords(ped)
+            for _, s in ipairs(Config.CheckIn.spots) do
+                if #(p - s.at) < s.radius then near = true break end
+            end
+        end
+        if near then
+            sleep = 0
+            local hurt = GetEntityHealth(ped) < GetEntityMaxHealth(ped)
+            local text = hurt and ('[E] Check in at the front desk ($%d)'):format(Config.CheckIn.price) or 'Front desk - you\'re not hurt'
+            if shown ~= text then GMC.prompt(text) shown = text end
+            if hurt and IsControlJustReleased(0, 51) then GMC.prompt(nil) shown = false checkIn() end
+        elseif shown then
+            GMC.prompt(nil) shown = false
+        end
+        Wait(sleep)
+    end
+end)

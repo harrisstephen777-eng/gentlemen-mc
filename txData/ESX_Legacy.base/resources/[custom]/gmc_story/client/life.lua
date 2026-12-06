@@ -290,7 +290,7 @@ end
 
 local function speak(ped, text, ms)
     local w = who[ped]
-    bubbles[ped] = { text = ('~y~%s~w~: %s'):format(w and w.name or '?', wrap(text, 40)), untilAt = GetGameTimer() + (ms or 4500) }
+    bubbles[ped] = { text = ('~y~%s~w~: %s'):format(w and w.name or '?', wrap(text, 30)), untilAt = GetGameTimer() + (ms or 4500) }
     PlayFacialAnim(ped, 'mic_chatter', 'mp_facial')
 end
 L.speak = speak
@@ -345,14 +345,14 @@ CreateThread(function()
                 else
                     local h = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0) -- head
                     if #(h - me) < 14.0 then
-                        SetDrawOrigin(h.x, h.y, h.z + 0.38, 0)
-                        SetTextScale(0.0, 0.36)
+                        SetDrawOrigin(h.x, h.y, h.z + 0.62, 0)
+                        SetTextScale(0.0, 0.52)
                         SetTextFont(4)
                         SetTextCentre(true)
                         SetTextOutline()
                         SetTextColour(255, 255, 255, 235)
-                        BeginTextCommandDisplayText('STRING')
-                        AddTextComponentSubstringPlayerName(b.text)
+                        BeginTextCommandDisplayText(#b.text > 90 and 'CELL_EMAIL_BCON' or 'STRING')
+                        for k = 1, #b.text, 90 do AddTextComponentSubstringPlayerName(b.text:sub(k, k + 89)) end
                         EndTextCommandDisplayText(0.0, 0.0)
                         ClearDrawOrigin()
                     end
@@ -390,6 +390,7 @@ local function greet(ped)
     TaskTurnPedToFaceEntity(ped, PlayerPedId(), 1500)
     TaskLookAtEntity(ped, PlayerPedId(), 5000, 2048, 3)
     local line
+    if w.trait == 'woman' and WomanTalk then return WomanTalk(ped, w) end
     if w.trait == 'woman' then
         line = WOMAN_LINES[math.random(#WOMAN_LINES)]
     else
@@ -424,7 +425,7 @@ CreateThread(function()
         local sleep = 400
         local ped = PlayerPedId()
         local near = nil
-        if not shift then -- (no chatting while you're working)
+        if not shift and not GMC.isMenuOpen() and not AtClubExit then -- (no chatting while you're working, in a menu, or at the way out)
             local pos = GetEntityCoords(ped)
             local leaderNear = false
             for _, l in pairs(StoryAPI.leaders) do

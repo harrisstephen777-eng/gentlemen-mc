@@ -187,3 +187,28 @@ end)
 -- For the main menu: only show the club menu to members.
 exports('IsMember', function() return me ~= nil and me ~= false end)
 exports('Me', function() return me end)
+
+-- ===========================================================================
+-- RANK MAKES YOU HARDER TO PUT DOWN (2026-12-05): the higher your patch, the less
+-- damage you take from guns and fists. Hang-around/no club = normal.
+-- ===========================================================================
+local TOUGH = { [0] = 1.0, [1] = 0.92, [2] = 0.85, [3] = 0.78, [4] = 0.72, [5] = 0.66, [6] = 0.60 }
+local myRank = -1
+CreateThread(function()
+    Wait(5000)
+    while true do
+        local ok, r = pcall(function() return lib.callback.await('gmc_club:myRank', false) end)
+        if ok and type(r) == 'number' then myRank = r end
+        Wait(30000)
+    end
+end)
+CreateThread(function()
+    while true do
+        local m = TOUGH[myRank] or 1.0
+        local pid = PlayerId()
+        SetPlayerWeaponDefenseModifier(pid, m)
+        SetPlayerMeleeWeaponDefenseModifier(pid, m)
+        Wait(m < 1.0 and 0 or 1000)
+    end
+end)
+exports('Toughness', function() return TOUGH[myRank] or 1.0 end)

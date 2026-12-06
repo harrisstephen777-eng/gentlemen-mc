@@ -37,3 +37,17 @@ Config.Record = {
     maxMultiplier = 4.0,
     cleanAfterDays = 7,      -- real days with no arrest -> record wiped
 }
+
+-- CHECK IN (2026-12-05): walk into a hospital and check yourself in at the front desk to get patched up.
+-- Pillbox: the lobby interior bob74_ipl opens (its documented point 307.17, -590.81, 43.28), plus the front door.
+-- Sandy Shores / Paleto: at the door (the measured hospital spots above).
+Config.CheckIn = {
+    spots = {
+        { label = 'Pillbox Hill Medical', at = vector3(307.17, -590.81, 43.28), radius = 7.0 },
+        { label = 'Pillbox Hill Medical', at = vector3(298.6, -584.5, 43.26), radius = 3.0 },
+        { label = 'Sandy Shores Medical', at = vector3(1839.6, 3672.9, 34.3), radius = 3.0 },
+        { label = 'Paleto Bay Medical',   at = vector3(-247.8, 6331.5, 32.4), radius = 3.0 },
+    },
+    price = 150,        -- bank first, then cash; if you can't pay they treat you anyway and take what you have
+    seconds = 12,       -- how long the treatment takes (screen goes dark)
+}

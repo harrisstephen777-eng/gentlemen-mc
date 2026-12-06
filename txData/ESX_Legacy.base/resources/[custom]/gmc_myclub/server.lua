@@ -113,7 +113,7 @@ local function addMember(src, model)
 end
 
 -- You ask a stranger to join
-lib.callback.register('gmc_myclub:recruit', function(src, model)
+lib.callback.register('gmc_myclub:recruit', function(src, model, rider)
     local x = xp(src)
     local c = x and clubs[x.identifier]
     if not c then return false, 'You don\'t run a club.' end
@@ -121,6 +121,7 @@ lib.callback.register('gmc_myclub:recruit', function(src, model)
     if lastRecruit[src] and now - lastRecruit[src] < Config.RecruitCooldownSec then return false, 'Slow down. Word gets around.' end
     lastRecruit[src] = now
     local chance = math.min(Config.RecruitMaxChance, Config.RecruitBaseChance + #c.members * Config.RecruitPerMember)
+    if rider then chance = math.min(Config.RecruitRiderMax or 55, (Config.RecruitRiderChance or 30) + #c.members * Config.RecruitPerMember * 2) end
     if math.random(100) > chance then return true, false end
     local ok, nick = addMember(src, tonumber(model) or 0)
     if not ok then return false, nick end

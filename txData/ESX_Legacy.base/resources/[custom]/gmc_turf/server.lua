@@ -316,7 +316,7 @@ end)
 exports('Shelf', function() return turf.stock end)
 
 -- ------------------------------------------------------------------ selling
-lib.callback.register('gmc_turf:streetSell', function(src, item, copId)
+lib.callback.register('gmc_turf:streetSell', function(src, item, copId, zone)
     local xPlayer = xp(src)
     local p = PRODUCT[item]
     if not xPlayer or not p then return { result = 'none' } end
@@ -340,7 +340,13 @@ lib.callback.register('gmc_turf:streetSell', function(src, item, copId)
     addStock(xPlayer.identifier, item, -qty)
     exports.ox_inventory:AddItem(src, 'black_money', total)
     if club then addStanding(xPlayer.identifier, club.id, 1) end
-    return { result = 'sold', qty = qty, total = total, label = p.label, unit = p.unit, club = club and club.name }
+    -- whose ground is this? selling on somebody else's corner gets you robbed or killed (gmc_gangs)
+    local turfNote = nil
+    if not club and GetResourceState('gmc_gangs') == 'started' then
+        local ok, t = pcall(function() return exports.gmc_gangs:TurfSale(src, item, qty, zone) end)
+        if ok and t then turfNote = t.text end
+    end
+    return { result = 'sold', qty = qty, total = total, label = p.label, unit = p.unit, club = club and club.name, turf = turfNote }
 end)
 
 -- a club buys in bulk at its party
@@ -630,6 +636,13 @@ local function attackEnemy(id)
     notifyAll(C.Compound.label, ('%s hit the %s clubhouse: %d of their members are out of action.'):format(turf.name, c.name, loss), 'warning')
 end
 
+-- a club can only carry as many members as its territory supports (gmc_gangs blocks)
+local function clubCap(id)
+    if GetResourceState('gmc_gangs') ~= 'started' then return CW.maxMembers end
+    local ok, n = pcall(function() return exports.gmc_gangs:CrewCap(id) end)
+    return ok and n or CW.maxMembers
+end
+
 local function dailyTick(day)
     -- clubs grow (or don't)
     for id, wc in pairs(W.clubs) do
@@ -637,14 +650,14 @@ local function dailyTick(day)
             local okV, v = pcall(function() return exports.gmc_gangs:Violence(id) end)
             local n = rnd(CW.growth)
             if n > 0 and okV and v and math.random() < v * 0.6 then n = 0 end -- people are scared of them
-            wc.members = math.min(CW.maxMembers, wc.members + n)
+            wc.members = math.min(clubCap(id), wc.members + n)
         end
     end
     if turf.kind == 'npc' then
         if not W.wiped[HOME.id] then
             local n = (turf.members or 0) + CW.homeRecover
             if n >= 20 then n = math.max(CW.homeMin, n) end -- a rebuilt club grows back slowly at first
-            turf.members = math.min(CW.homeMembers + 10, n)
+            turf.members = math.min(math.max(CW.homeMembers + 10, turf.members or 0), n) -- (may sit higher: it keeps the most numbers in the city)
         end
         -- the cartel's boats come in... most days
         if math.random() < C.NpcShipment.chance then
@@ -803,6 +816,7 @@ exports('TakeStash', function(identifier, item, qty)
     return true
 end)
 exports('ProductInfo', function(item) return PRODUCT[item] end)
+exports('AddStash', function(identifier, item, qty) if PRODUCT[item] and qty > 0 then addStock(identifier, item, qty) return true end return false end)
 exports('ClubNames', function()
     local out = {}
     for _, c in ipairs(C.Clubs) do out[c.id] = c.name end
@@ -835,8 +849,224 @@ local function joins(id, n, violence, fear)
 end
 exports('JailRelease', function(violence, fear)
     for id, wc in pairs(W.clubs) do
-        if not W.wiped[id] then wc.members = math.min(CW.maxMembers, wc.members + joins(id, math.random(0, 2), violence, fear)) end
+        if not W.wiped[id] then wc.members = math.min(clubCap(id), wc.members + joins(id, math.random(0, 2), violence, fear)) end
     end
     if turf.kind == 'npc' and not W.wiped[HOME.id] then turf.members = (turf.members or 0) + joins(HOME.id, math.random(0, 2), violence, fear) save() end
     saveWorld()
+end)
+
+
+-- gmc_street: a club heard about your record and sends somebody to find you.
+-- Sets up the invite (answered with gmc_turf:answerInvite) and returns who's asking, or nil.
+exports('StreetInvite', function(src, clubId)
+    local xPlayer = xp(src)
+    local c = clubInfo(clubId)
+    if not xPlayer or not c or clubId == HOME.id or invites[xPlayer.identifier] or clubOf(src) or W.wiped[clubId] then return nil end
+    local leader = ({ rust_devils = 'Mama Jo', iron_saints = 'Rusty', black_vultures = 'Skeeter', steel_pilgrims = 'Deacon', coyote_kings = 'Bishop' })[clubId] or c.leader
+    invites[xPlayer.identifier] = { clubId = clubId, name = c.name, leader = leader, grim = false }
+    print(('[gmc_turf] %s was sought out by %s (street rep)'):format(GetPlayerName(src), c.name))
+    return { name = c.name, leader = leader }
+end)
+
+
+-- the quartermaster is dead (2026-12-05): the club that runs the Compound loses an officer and wants you dead
+local qmDead = 0
+RegisterNetEvent('gmc_turf:officerKilled', function()
+    local src = source
+    local x = xp(src)
+    if not x or os.time() - qmDead < 120 then return end
+    if isMine(clubOf(src)) then return end
+    qmDead = os.time()
+    if turf.kind == 'npc' then turf.members = math.max(0, (turf.members or 0) - 1) save() end
+    local who = turf.kind == 'npc' and HOME.id or nil
+    if who and GetResourceState('gmc_gangs') == 'started' then
+        pcall(function() exports.gmc_gangs:MarkFor(x.identifier, who, 'You killed their quartermaster.') end)
+    end
+    print(('[gmc_turf] %s killed the quartermaster'):format(GetPlayerName(src)))
+end)
+
+
+-- gmc_gangs: who runs the city right now (2026-12-05) - the dominant club watches everybody's numbers
+exports('Dominant', function()
+    if not turf then return nil end
+    return { key = dominantKey(), kind = turf.kind, name = turf.name, members = turf.kind == 'npc' and (turf.members or 0) or nil }
+end)
+
+
+-- gmc_gangs dealers (2026-12-05): your club, your alliances, and whether the dominant
+-- club counts you as an enemy (then nobody will sell to you).
+exports('DealerRules', function(src)
+    local x = xp(src)
+    if not x or not turf then return nil end
+    local club = clubOf(src)
+    local st = standings(x.identifier)
+    local dom = dominantKey()
+    local enemy = false
+    if club and club.key ~= dom and CLUB[club.key] and stanceOf(club.key) == 'enemy' then enemy = true end
+    if dom and st[dom] and (st[dom].standing or 0) <= -40 then enemy = true end
+    local allied, sides = {}, {}
+    for id, v in pairs(st) do if v.allied then allied[id] = true end end
+    for _, c in ipairs(C.Clubs) do if sidesWithDominant(c.id) then sides[c.id] = true end end
+    return { club = club and club.key or nil, enemy = enemy, allied = allied, sides = sides, dominant = dom,
+             dominantName = turf.kind == 'npc' and HOME.name or turf.name }
+end)
+
+
+-- ===========================================================================
+-- CLUB POLITICS (2026-12-05)
+--  * a club is in the dominant club's alliance (it, or stance ally/patched), in the
+--    alliance against it (stance enemy), or NEUTRAL: in no alliance
+--  * any club can have enemies of its own (feuds) - neutral ones too. A feud is not an alliance.
+--  * allies go to each other's parties. EVERY club goes to a neutral club's party - they
+--    respect that it's neutral - but enemies who see each other there sometimes fight.
+--  * after a fight at its party, the neutral club decides: join the side that got jumped,
+--    hold a grudge against whoever started it, or stay neutral.
+-- ===========================================================================
+local function sideOfClub(id)
+    if id == dominantKey() then return 'dom' end
+    local st = stanceOf(id)
+    if st == 'ally' or st == 'patched' then return 'dom' end
+    if st == 'enemy' then return 'against' end
+    return nil
+end
+local function feudsOf(id) local wc = W.clubs[id] if not wc then return {} end wc.feuds = wc.feuds or {} return wc.feuds end
+local function areEnemies(a, b)
+    local sa, sb = sideOfClub(a), sideOfClub(b)
+    if sa and sb and sa ~= sb then return true end
+    return feudsOf(a)[b] == true or feudsOf(b)[a] == true
+end
+local function setFeud(a, b, on)
+    if W.clubs[a] then feudsOf(a)[b] = on or nil end
+    if W.clubs[b] then feudsOf(b)[a] = on or nil end
+end
+local function cname(id) local c = clubInfo(id) return c and c.name or id end
+
+local function partyCheck()
+    if not W or not turf then return end
+    local t = now()
+    if not t then return end
+    W.partyFight = W.partyFight or {}
+    local pd = GmcTime.PartyDay(t)
+    for _, host in ipairs(C.Clubs) do
+        local f = W.partyFight[host.id]
+        local tonight = pd and GmcTime.IsPartyNight(host.night, t) and not W.wiped[host.id]
+        -- once per party: will enemies clash at this neutral club's party?
+        if tonight and not sideOfClub(host.id) and not (f and f.pd == pd) then
+            local pairs_ = {}
+            for i, a in ipairs(C.Clubs) do
+                for j = i + 1, #C.Clubs do
+                    local b = C.Clubs[j]
+                    if a.id ~= host.id and b.id ~= host.id and not W.wiped[a.id] and not W.wiped[b.id] and areEnemies(a.id, b.id) then
+                        pairs_[#pairs_ + 1] = { a.id, b.id }
+                    end
+                end
+            end
+            f = { pd = pd }
+            if #pairs_ > 0 and math.random() < 0.4 then
+                local pr = pairs_[math.random(#pairs_)]
+                if math.random() < 0.5 then pr = { pr[2], pr[1] } end
+                -- breaks out between 22:00 and 01:00
+                f.a, f.b = pr[1], pr[2]
+                f.at = pd * 1440 + 22 * 60 + math.random(0, 180)
+            end
+            W.partyFight[host.id] = f
+            saveWorld()
+        elseif f and f.a and not f.done and absMin(t) >= f.at and not f.told then
+            f.told = true
+            notifyAll(host.name, ('A fight broke out at the %s party: the %s jumped the %s.'):format(host.name, cname(f.a), cname(f.b)), 'warning')
+            saveWorld()
+        elseif f and f.a and not f.done and not tonight and f.told then
+            -- the morning after: the neutral club decides
+            f.done = true
+            local r = math.random()
+            local side = sideOfClub(f.b)
+            if r < 0.3 and side then
+                W.clubs[host.id].stance = side == 'dom' and 'ally' or 'enemy'
+                notifyAll(host.name, ('After the fight at their party, the %s are done sitting on the fence: they joined %s.'):format(host.name,
+                    side == 'dom' and ('the ' .. cname(dominantKey()) .. ' alliance') or 'the clubs against the ' .. cname(dominantKey())), 'warning')
+            elseif r < 0.6 then
+                setFeud(host.id, f.a, true)
+                notifyAll(host.name, ('The %s stay neutral - but they won\'t forget the %s started trouble in their house.'):format(host.name, cname(f.a)), 'inform')
+            else
+                notifyAll(host.name, ('The %s sat down after the fight at their party. They\'re staying neutral.'):format(host.name), 'inform')
+            end
+            print(('[gmc_turf] party fight at %s: %s vs %s -> stance %s'):format(host.id, f.a, f.b, stanceOf(host.id)))
+            saveWorld()
+        end
+    end
+    -- now and then a new grudge between two clubs (once a game day)
+    if (W.feudDay or 0) < t.abs then
+        W.feudDay = t.abs
+        if math.random() < 0.15 then
+            local a, b = C.Clubs[math.random(#C.Clubs)].id, C.Clubs[math.random(#C.Clubs)].id
+            if a ~= b and not areEnemies(a, b) and not W.wiped[a] and not W.wiped[b] then
+                setFeud(a, b, true)
+                notifyAll('Street', ('Bad blood: the %s and the %s are at each other\'s throats.'):format(cname(a), cname(b)), 'inform')
+            end
+        end
+        saveWorld()
+    end
+end
+CreateThread(function()
+    while not W or not turf do Wait(1000) end
+    while true do
+        local ok, err = pcall(partyCheck)
+        if not ok then print('[gmc_turf] partyCheck: ' .. tostring(err)) end
+        Wait(20000)
+    end
+end)
+
+lib.callback.register('gmc_turf:clubSides', function()
+    local out = { dominant = turf and dominantKey() or nil, stance = {}, feuds = {}, fights = {} }
+    for _, c in ipairs(C.Clubs) do
+        out.stance[c.id] = stanceOf(c.id)
+        local fl = {}
+        for k in pairs(feudsOf(c.id)) do fl[#fl + 1] = k end
+        out.feuds[c.id] = fl
+    end
+    local t = now()
+    local pd = t and GmcTime.PartyDay(t)
+    for host, f in pairs(W.partyFight or {}) do
+        if f.a and f.pd == pd and not f.done then out.fights[host] = { a = f.a, b = f.b, at = f.at } end
+    end
+    return out
+end)
+
+-- test: gmcfeud <a> <b> [off] | gmcfeud fight <host> <a> <b>  (fight starts in 1 game minute)
+RegisterCommand('gmcfeud', function(src, a)
+    if src ~= 0 then return end
+    if a[1] == 'fight' and W.clubs[a[2] or ''] then
+        local t = now()
+        W.partyFight = W.partyFight or {}
+        W.partyFight[a[2]] = { pd = GmcTime.PartyDay(t) or t.abs, a = a[3], b = a[4], at = absMin(t) + 1 }
+        saveWorld() print('[gmc_turf] fight set: ' .. json.encode(W.partyFight[a[2]]))
+    elseif W.clubs[a[1] or ''] and W.clubs[a[2] or ''] then
+        setFeud(a[1], a[2], a[3] ~= 'off') saveWorld() print(('[gmc_turf] feud %s - %s: %s'):format(a[1], a[2], a[3] ~= 'off'))
+    else
+        for id in pairs(W.clubs) do print(('[gmc_turf] %s side=%s feuds=%s'):format(id, tostring(sideOfClub(id)), json.encode(feudsOf(id)))) end
+    end
+end, true)
+
+
+-- USING YOUR STASH (2026-12-05): take a bag for yourself, or pull a gun out of it
+local GUN_ITEM = { pistol = 'WEAPON_PISTOL', smg = 'WEAPON_MICROSMG' }
+local lastUse = {}
+lib.callback.register('gmc_turf:useStash', function(src, item)
+    local x = xp(src)
+    if not x or not PRODUCT[item] then return false end
+    if lastUse[src] and os.clock() - lastUse[src] < 5 then return false, 'Easy. One at a time.' end
+    if (stock(x.identifier)[item] or 0) < 1 then return false, ('You\'re out of %s.'):format(PRODUCT[item].label) end
+    local gun = GUN_ITEM[item]
+    if gun then
+        if not exports.ox_inventory:CanCarryItem(src, gun, 1) then return false, 'You can\'t carry that.' end
+        addStock(x.identifier, item, -1)
+        exports.ox_inventory:AddItem(src, gun, 1, { registered = false })
+        local ammo = item == 'smg' and 'ammo-9' or 'ammo-9'
+        exports.ox_inventory:AddItem(src, ammo, 24)
+        lastUse[src] = os.clock()
+        return true, 'gun'
+    end
+    addStock(x.identifier, item, -1)
+    lastUse[src] = os.clock()
+    return true, 'drug'
 end)

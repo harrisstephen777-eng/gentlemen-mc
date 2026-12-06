@@ -194,8 +194,15 @@ end)
 -- Prompts ---------------------------------------------------------------------
 
 CreateThread(function()
-    for _, def in ipairs({ { Config.Fleeca.vault, 'Fleeca Bank' }, { Config.Jewelry.entrance, 'Vangelico Jewelry' } }) do
+    -- everything you can rob, marked red on the map (2026-12-05)
+    for _, def in ipairs({ { Config.Fleeca.vault, 'Robbery target' }, { Config.Jewelry.entrance, 'Robbery target' } }) do
         local b = GMC.blip(def[1], 500, 1, def[2])
+        SetBlipScale(b, 1.0)
+        SetBlipAsShortRange(b, false)
+    end
+    for _, at in ipairs(Config.Stores) do
+        local b = GMC.blip(at, 500, 1, 'Robbery target')
+        SetBlipScale(b, 0.7)
         SetBlipAsShortRange(b, true)
     end
     while true do

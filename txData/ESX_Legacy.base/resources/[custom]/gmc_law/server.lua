@@ -99,6 +99,7 @@ lib.callback.register('gmc_law:arrest', function(src, stars)
     end
     local seconds, offense, mult = sentence(xPlayer.identifier, stars * Config.JailMinutesPerStar * 60)
     startJail(src, xPlayer.identifier, seconds)
+    TriggerEvent('gmc_street:jailed', src, xPlayer.identifier) -- street rep: did time
     tellRecord(src, offense, mult)
     print(('[gmc_law] %s arrested (%d stars): fine $%d, %ds jail, %d weapons taken'):format(xPlayer.getName(), stars, fine, seconds, confiscated))
     return { fine = fine, seconds = seconds, confiscated = confiscated }
@@ -127,6 +128,7 @@ CreateThread(function()
                 jailed[src] = nil
                 saveJail(j.identifier, 0)
                 TriggerClientEvent('gmc_law:release', src)
+                TriggerEvent('gmc_street:released', src)
             elseif tick % 30 == 0 then
                 saveJail(j.identifier, j.remaining)
             end
@@ -162,3 +164,29 @@ exports('Jail', function(src, seconds)
     tellRecord(src, offense, mult)
     return total -- the sentence actually given
 end)
+
+-- is this player serving time right now (gmc_street)
+exports('IsJailed', function(src) return jailed[src] ~= nil end)
+
+-- Checking yourself in at a hospital front desk (2026-12-05)
+local lastCheckIn = {}
+lib.callback.register('gmc_law:checkIn', function(src)
+    local xPlayer = ESX.GetPlayerFromId(src)
+    if not xPlayer or jailed[src] then return false, 'Not now.' end
+    if lastCheckIn[src] and os.time() - lastCheckIn[src] < 20 then return false, 'You were just seen.' end
+    -- close to one of the desks?
+    local p = GetEntityCoords(GetPlayerPed(src))
+    local here = nil
+    for _, s in ipairs(Config.CheckIn.spots) do if #(p - s.at) < s.radius + 3.0 then here = s break end end
+    if not here then return false, 'Check in at the front desk.' end
+    lastCheckIn[src] = os.time()
+    local price = Config.CheckIn.price
+    local paid = charge(xPlayer, price, 'Hospital visit')
+    if paid < price then
+        local cash = xPlayer.getAccount('money').money
+        local more = math.min(cash, price - paid)
+        if more > 0 then xPlayer.removeAccountMoney('money', more, 'Hospital visit') paid = paid + more end
+    end
+    return true, paid, here.label
+end)
+AddEventHandler('playerDropped', function() lastCheckIn[source] = nil end)

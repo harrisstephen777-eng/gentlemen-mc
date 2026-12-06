@@ -1,3 +1,4 @@
+EXTRA = EXTRA or {} -- more job types (jobs_*.lua): { start, next, tick, stop }
 local KEY = Config.ActionKey
 local C = Config.Center
 local shift = nil -- { job, veh, vehBlip, stops, index, target, targetBlip, car, carBlip, hooked }
@@ -55,6 +56,11 @@ local function endShift(msg, kind)
     if not shift then return end
     clearTarget()
     deleteCar()
+    if EXTRA[shift.job.type] and EXTRA[shift.job.type].stop then pcall(EXTRA[shift.job.type].stop, shift) end
+    if shift.patient and DoesEntityExist(shift.patient) then
+        EMS_CLAIMED[shift.patient] = nil
+        if shift.ownPatient then DeleteEntity(shift.patient) else SetEntityAsNoLongerNeeded(shift.patient) end
+    end
     GMC.removeBlip(shift.vehBlip)
     if shift.veh and DoesEntityExist(shift.veh) then
         SetEntityAsMissionEntity(shift.veh, true, true)
@@ -72,8 +78,126 @@ local function setTarget(coords, label)
     shift.targetBlip = GMC.blip(coords, 1, 5, label, true)
 end
 
+local function progress(ms, label, scenario)
+    local ped = PlayerPedId()
+    if scenario then TaskStartScenarioInPlace(ped, scenario, 0, true) end
+    local ok = lib.progressBar({
+        duration = ms, label = label, canCancel = true,
+        disable = { move = true, car = true, combat = true },
+    })
+    if scenario then ClearPedTasks(ped) end
+    return ok
+end
+
+-- PARAMEDIC (2026-12-05) -----------------------------------------------------
+EMS_CLAIMED = EMS_CLAIMED or {} -- bodies a paramedic is on (the city ambulances leave those alone)
+local CASUALTY = { `a_m_y_genstreet_01`, `a_m_m_skater_01`, `a_f_y_tourist_01`, `a_m_m_business_01`, `a_m_y_stbla_02`, `a_f_m_downtown_01`, `a_m_m_salton_02`, `a_f_y_hipster_02` }
+
+local function findRealBody(from, maxD)
+    local best, bd = nil, maxD
+    for _, ped in ipairs(GetGamePool('CPed')) do
+        if not IsPedAPlayer(ped) and IsPedHuman(ped) and IsPedDeadOrDying(ped, true) and not EMS_CLAIMED[ped] then
+            local d = #(GetEntityCoords(ped) - from)
+            if d > 60.0 and d < bd then best, bd = ped, d end
+        end
+    end
+    return best
+end
+
+local function emsNewCall()
+    local from = GetEntityCoords(PlayerPedId())
+    local body = findRealBody(from, 900.0)
+    shift.patient, shift.ownPatient, shift.stage, shift.dest, shift.signs = nil, false, 'drive', nil, nil
+    if body then
+        SetEntityAsMissionEntity(body, true, true)
+        EMS_CLAIMED[body] = true
+        shift.patient = body
+        setTarget(GetEntityCoords(body), '911 call: somebody down')
+    else
+        setTarget(GMC.randomRoadSpot(from, shift.job.minDist, shift.job.maxDist), '911 call: somebody down')
+    end
+    lib.callback.await('gmc_jobs:emsCall', false, body ~= nil)
+    GMC.notify('Dispatch', 'Person down - the call is on your map. Get there, load them up and get them to the hospital.', 'warning', 8000)
+end
+
+local function spawnCasualty()
+    local model = CASUALTY[math.random(#CASUALTY)]
+    if not GMC.loadModel(model) then return end
+    local t = shift.target
+    local ok, safe = GetSafeCoordForPed(t.x, t.y, t.z, false, 16)
+    local at = ok and safe or t
+    local ped = CreatePed(4, model, at.x, at.y, at.z, math.random(0, 359) + 0.0, false, true)
+    SetModelAsNoLongerNeeded(model)
+    SetEntityAsMissionEntity(ped, true, true)
+    SetEntityInvincible(ped, true)
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    ApplyPedDamagePack(ped, 'BigHitByVehicle', 0.0, 1.0)
+    if GMC.loadAnimDict('dead') then TaskPlayAnim(ped, 'dead', 'dead_a', 8.0, 8.0, -1, 1, 0, false, false, false) end
+    shift.patient, shift.ownPatient = ped, true
+    EMS_CLAIMED[ped] = true
+end
+
+local function nearestDrop(list, from)
+    local best, bd = list[1], 1e9
+    for _, d in ipairs(list) do local dd = #(d.at - from) if dd < bd then best, bd = d, dd end end
+    return best
+end
+
+local function emsLoad()
+    local job = shift.job
+    TaskTurnPedToFaceEntity(PlayerPedId(), shift.patient, 800)
+    Wait(800)
+    if not progress(job.checkMs, 'Checking the patient...', 'CODE_HUMAN_MEDIC_KNEEL') then return end
+    local ok, alive, signs = lib.callback.await('gmc_jobs:emsCheck', false)
+    if not ok then return end
+    GMC.notify('Patient', ('You find: %s.'):format(table.concat(signs, '. ')), alive and 'warning' or 'inform', 9000)
+    local veh = shift.veh
+    if not (veh and DoesEntityExist(veh)) or #(GetEntityCoords(veh) - GetEntityCoords(shift.patient)) > 25.0 then
+        GMC.notify('Paramedic', 'Bring the ambulance closer, then load them.', 'error')
+        shift.stage = 'check'
+        return
+    end
+    if not lib.progressBar({ duration = job.loadMs, label = 'Loading them onto the stretcher...', canCancel = true, disable = { move = true, car = true, combat = true } }) then
+        shift.stage = 'check'
+        return
+    end
+    local ok2, seconds, label = lib.callback.await('gmc_jobs:emsLoad', false)
+    if not ok2 then return end
+    EMS_CLAIMED[shift.patient] = nil
+    SetEntityAsMissionEntity(shift.patient, true, true)
+    DeleteEntity(shift.patient)
+    shift.patient, shift.ownPatient, shift.stage = nil, false, 'deliver'
+    shift.deadline = seconds and (GetGameTimer() + seconds * 1000) or nil
+    local d = nearestDrop(Config.Hospitals, GetEntityCoords(PlayerPedId()))
+    setTarget(d.at, d.label)
+    if seconds then
+        GMC.notify('Paramedic', ('They\'re hanging on. Get them to %s before they go - about %d:%02d.'):format(d.label, seconds // 60, seconds % 60), 'warning', 9000)
+    else
+        GMC.notify('Paramedic', ('No saving this one. Take them to %s.'):format(d.label), 'inform', 8000)
+    end
+end
+
+-- the clock on the patient's life, on screen while you drive
+CreateThread(function()
+    while true do
+        local sleep = 500
+        if shift and shift.deadline and shift.stage == 'deliver' then
+            sleep = 0
+            local left = math.max(0, (shift.deadline - GetGameTimer()) // 1000)
+            SetTextFont(4) SetTextScale(0.0, 0.62) SetTextOutline()
+            SetTextColour(left > 30 and 255 or 255, left > 30 and 255 or 70, left > 30 and 255 or 70, 255)
+            BeginTextCommandDisplayText('STRING')
+            AddTextComponentSubstringPlayerName(left > 0 and ('PATIENT: %d:%02d'):format(left // 60, left % 60) or 'PATIENT: no pulse')
+            EndTextCommandDisplayText(0.45, 0.06)
+        end
+        Wait(sleep)
+    end
+end)
+
 local function nextTarget()
     local job = shift.job
+    if job.type == 'ems' then emsNewCall() return end
+    if EXTRA[job.type] then EXTRA[job.type].next(shift) return end
     if job.type == 'stores' then
         setTarget(shift.stops[shift.index], ('%s: stop %d of %d'):format(job.label, shift.index, #shift.stops))
     elseif job.type == 'route' then
@@ -100,9 +224,12 @@ local function startJob(job)
         SetBlipSprite(shift.vehBlip, 225)
         SetBlipColour(shift.vehBlip, 2)
         GMC.notify('Job Center', ('You\'re on the clock as a %s. Your work vehicle is parked out front. Talk to me or type /quitjob to end your shift.'):format(job.label), 'success', 10000)
-    else
+    elseif job.type == 'fishing' then
         GMC.notify('Job Center', 'Grab a rod at the pier. Cast with [G] at the end of Del Perro Pier and sell your catch right there.', 'success', 10000)
+    else
+        GMC.notify('Job Center', ("You're on the clock as a %s. Talk to me or type /quitjob to end your shift."):format(job.label), 'success', 10000)
     end
+    if EXTRA[job.type] and EXTRA[job.type].start then EXTRA[job.type].start(shift) end
     nextTarget()
 end
 
@@ -130,16 +257,6 @@ RegisterCommand('quitjob', function()
     if shift then endShift('Shift over. Your pay went to your bank.', 'success') else GMC.notify('Job Center', 'You\'re not on a shift.') end
 end, false)
 
-local function progress(ms, label, scenario)
-    local ped = PlayerPedId()
-    if scenario then TaskStartScenarioInPlace(ped, scenario, 0, true) end
-    local ok = lib.progressBar({
-        duration = ms, label = label, canCancel = true,
-        disable = { move = true, car = true, combat = true },
-    })
-    if scenario then ClearPedTasks(ped) end
-    return ok
-end
 
 local function paid(amount, finished)
     GMC.notify(shift.job.label, ('+$%d to your bank.'):format(amount), 'success')
@@ -282,6 +399,33 @@ CreateThread(function()
                         end
                     end
                 end
+            elseif EXTRA[job.type] then
+                prompt, action = EXTRA[job.type].tick(shift, p, ped, inVeh, driving)
+            elseif job.type == 'ems' then
+                if shift.stage == 'drive' or shift.stage == 'check' then
+                    if not shift.patient and shift.target and #(p - shift.target) < 150.0 then spawnCasualty() end
+                    local pt = shift.patient
+                    if pt and not DoesEntityExist(pt) then
+                        GMC.notify('Dispatch', 'Somebody else already took care of that one. New call coming in.', 'inform')
+                        nextTarget()
+                    elseif pt and not inVeh and #(p - GetEntityCoords(pt)) < 2.5 then
+                        prompt, action = '[G] Check the patient and load them up', emsLoad
+                    end
+                elseif shift.stage == 'deliver' and driving then
+                    local d = nearestDrop(Config.Hospitals, p)
+                    if #(p - d.at) < Config.DropRadius then
+                        prompt = '[G] Hand them over to the ER'
+                        action = function()
+                            if not progress(4000, 'Unloading...', nil) then return end
+                            local ok, amount, msg, right = lib.callback.await('gmc_jobs:emsDrop', false)
+                            if not ok then GMC.notify(job.label, 'Pull in right up to the doors.', 'error') return end
+                            GMC.notify(job.label, ('%s%s'):format(msg, amount > 0 and (' +$%d to your bank.'):format(amount) or ''), right and 'success' or 'error', 9000)
+                            shift.deadline = nil
+                            shift.index = shift.index + 1
+                            nextTarget()
+                        end
+                    end
+                end
             elseif job.type == 'fishing' then
                 if not inVeh and #(p - job.spot) < job.radius then
                     prompt = '[G] Fish / sell your catch'
@@ -332,3 +476,12 @@ end)
 
 -- For the main menu: only show "End my job shift" while on a shift.
 exports('OnShift', function() return shift ~= nil end)
+
+-- for the extra job files
+JOBS_API = {
+    setTarget = function(c, l) setTarget(c, l) end,
+    clearTarget = function() clearTarget() end,
+    progress = function(ms, label, scen) return progress(ms, label, scen) end,
+    endShift = function(msg, kind) endShift(msg, kind) end,
+    next = function() if shift then shift.index = shift.index + 1 nextTarget() end end,
+}

@@ -14,7 +14,7 @@ local function refresh()
     if r then S = r end
     if blip then
         BeginTextCommandSetBlipName('STRING')
-        AddTextComponentSubstringPlayerName(('The Compound (%s)'):format(S and S.dominant or '?'))
+        AddTextComponentSubstringPlayerName('Black market (Compound)')
         EndTextCommandSetBlipName(blip)
         SetBlipColour(blip, (S and S.member) and 2 or CP.blip.colour)
     end
@@ -110,6 +110,10 @@ local function fillCompound()
         FreezeEntityPosition(compound.qm, true)
         SetBlockingOfNonTemporaryEvents(compound.qm, true)
         TaskStartScenarioInPlace(compound.qm, 'WORLD_HUMAN_CLIPBOARD', 0, true)
+        -- the quartermaster is an officer of the club that runs the Compound: he can die (2026-12-05)
+        if not S.member then
+            GMC.fighter(compound.qm, 'compound', { weapon = `WEAPON_PISTOL`, onKilled = function() TriggerServerEvent('gmc_turf:officerKilled') end })
+        end
     end
     local acts = { 'WORLD_HUMAN_GUARD_STAND', 'WORLD_HUMAN_SMOKING', 'WORLD_HUMAN_DRINKING', 'WORLD_HUMAN_STAND_IMPATIENT', 'WORLD_HUMAN_HANG_OUT_STREET' }
     local n = math.min(C.IdleMembers, S.members, #SPOTS)
@@ -119,7 +123,7 @@ local function fillCompound()
         if ped then
             GiveWeaponToPed(ped, `WEAPON_PISTOL`, 100, true, false)
             SetBlockingOfNonTemporaryEvents(ped, true)
-            if S.member then SetPedRelationshipGroupHash(ped, FRIEND) end
+            if S.member then SetPedRelationshipGroupHash(ped, FRIEND) else GMC.fighter(ped, 'compound', { weapon = `WEAPON_PISTOL` }) end
             TaskStartScenarioInPlace(ped, acts[(i - 1) % #acts + 1], 0, true)
             compound.peds[#compound.peds + 1] = ped
         end
@@ -271,7 +275,8 @@ local function offer(ped)
     TaskTurnPedToFaceEntity(ped, me, 1500)
     TaskTurnPedToFaceEntity(me, ped, 1500)
     Wait(1300)
-    local r = lib.callback.await('gmc_turf:streetSell', false, item, copId)
+    local here = GetEntityCoords(PlayerPedId())
+    local r = lib.callback.await('gmc_turf:streetSell', false, item, copId, GetNameOfZone(here.x, here.y, here.z))
     if not r or r.result == 'none' then return end
     if r.result == 'refuse' then
         PlayAmbientSpeech1(ped, 'GENERIC_NO', 'SPEECH_PARAMS_FORCE_NORMAL')
@@ -287,8 +292,8 @@ local function offer(ped)
     else
         handoff(ped)
         Wait(2000)
-        say(('Sold %d %s%s of %s to %s for $%d (dirty money).%s'):format(r.qty, r.unit, r.qty == 1 and '' or 's', r.label, name, r.total,
-            r.club and (' ' .. r.club .. ' won\'t forget it.') or ''), 'success', 'Sale')
+        say(('Sold %d %s%s of %s to %s for $%d (dirty money).%s%s'):format(r.qty, r.unit, r.qty == 1 and '' or 's', r.label, name, r.total,
+            r.club and (' ' .. r.club .. ' won\'t forget it.') or '', r.turf and (' ' .. r.turf) or ''), 'success', 'Sale')
         TaskWanderStandard(ped, 10.0, 10)
     end
     refresh()
@@ -620,7 +625,7 @@ exports('PhoneRows', function()
     elseif #S.allies > 0 then
         rows[#rows + 1] = { label = 'Your allies', info = table.concat(S.allies, ', ') }
     end
-    rows[#rows + 1] = { label = 'Your stash', info = stashText() }
+    rows[#rows + 1] = { label = 'Your stash', info = stashText(), id = 'stash' }
     if S.club then
         local extra = S.ownMembers and (' - %d members%s'):format(S.ownMembers, S.ownStance and (' - ' .. (STANCE[S.ownStance] or S.ownStance):format(S.dominant)) or '')
             or (S.rankLabel and (' - ' .. S.rankLabel) or '')
@@ -651,6 +656,7 @@ exports('PhoneRows', function()
 end)
 
 exports('PhoneSelect', function(id)
+    if id == 'stash' then CreateThread(function() Wait(250) UseStash() end) return end
     if id == 'route' then
         SetNewWaypoint(CP.center.x, CP.center.y)
         say('Route set to the compound.', 'success')
@@ -720,3 +726,165 @@ AddEventHandler('onResourceStop', function(res)
         end
     end
 end)
+
+-- ===========================================================================
+-- BUYERS COME TO YOU (2026-12-05): carry product on foot and now and then somebody
+-- on the street walks up and asks if you're holding. D-pad Left to sell to them.
+-- ===========================================================================
+local ASKS = { '"Psst. You holding?"', '"Hey... you got anything?"', '"Yo, you selling? I got cash."', '"Somebody said you\'re the guy. You got something?"', '"You straight? I need a little something."' }
+CreateThread(function()
+    local nextAt = GetGameTimer() + 30000
+    while true do
+        Wait(3000)
+        local me = PlayerPedId()
+        if GetGameTimer() > nextAt and S and not W and hasStock() and not IsPedInAnyVehicle(me, false) and not IsEntityDead(me)
+            and not GMC.isMenuOpen() and GetPlayerWantedLevel(PlayerId()) == 0 then
+            nextAt = GetGameTimer() + math.random(45000, 100000)
+            local p = GetEntityCoords(me)
+            local pick = nil
+            for _, ped in ipairs(GetGamePool('CPed')) do
+                if ped ~= me and not offered[ped] and IsPedHuman(ped) and not IsPedAPlayer(ped) and not IsPedDeadOrDying(ped, true)
+                    and not IsPedInAnyVehicle(ped, true) and not IsEntityAMissionEntity(ped) then
+                    local t = GetPedType(ped)
+                    local d = #(GetEntityCoords(ped) - p)
+                    if t ~= 6 and t ~= 27 and t ~= 29 and d > 12.0 and d < 45.0 then pick = ped break end
+                end
+            end
+            if pick then
+                SetBlockingOfNonTemporaryEvents(pick, true)
+                ClearPedTasks(pick)
+                TaskGoToEntity(pick, me, 25000, 1.3, 1.2, 0, 0)
+                local untilT = GetGameTimer() + 25000
+                while GetGameTimer() < untilT and DoesEntityExist(pick) and #(GetEntityCoords(pick) - GetEntityCoords(PlayerPedId())) > 1.8 do Wait(300) end
+                if DoesEntityExist(pick) and #(GetEntityCoords(pick) - GetEntityCoords(PlayerPedId())) <= 2.2 then
+                    ClearPedTasks(pick)
+                    TaskTurnPedToFaceEntity(pick, PlayerPedId(), -1)
+                    GMC.notify('Street', ASKS[math.random(#ASKS)] .. '  (D-pad Left to sell)', 'inform', 8000)
+                    local waitUntil = GetGameTimer() + 20000
+                    while GetGameTimer() < waitUntil and DoesEntityExist(pick) and not offered[pick] do Wait(500) end
+                end
+                if DoesEntityExist(pick) and not offered[pick] then
+                    SetBlockingOfNonTemporaryEvents(pick, false)
+                    ClearPedTasks(pick)
+                    TaskWanderStandard(pick, 10.0, 10)
+                end
+            end
+        end
+    end
+end)
+
+
+-- ===========================================================================
+-- USING YOUR STASH (2026-12-05). Phone > Clubs > Your stash.
+--  weed: slows everything down, takes the pain away (some health back)
+--  meth: you run faster and don't get tired, for a while
+--  coke: you hit harder and shrug off hits, for a while
+--  too much in a short time and you fall out
+--  guns: pull one out (no serial number) with a magazine
+-- ===========================================================================
+local high = { uses = {}, untilT = 0 }
+local USE = {
+    weed = { verb = 'Roll one up and smoke it', anim = 'WORLD_HUMAN_SMOKING_POT', ms = 9000, fx = 'DrugsMichaelAliensFightIn',
+             text = 'Everything slows down. The aches fade.' },
+    meth = { verb = 'Take a hit', anim = nil, ms = 3000, fx = 'DrugsTrevorClownsFightIn',
+             text = 'Your heart is pounding. You could run forever.' },
+    coke = { verb = 'Do a line', anim = nil, ms = 3000, fx = 'DrugsDrivingIn',
+             text = 'You feel ten feet tall. Bring it on.' },
+}
+
+local function wearOff()
+    local pid, me = PlayerId(), PlayerPedId()
+    SetRunSprintMultiplierForPlayer(pid, 1.0)
+    SetPlayerMeleeWeaponDamageModifier(pid, 1.0)
+    SetPlayerWeaponDefenseModifier(pid, 1.0)
+    SetPlayerMeleeWeaponDefenseModifier(pid, 1.0)
+    AnimpostfxStopAll()
+    SetPedMotionBlur(me, false)
+end
+
+local function takeIt(item)
+    local u = USE[item]
+    local me, pid = PlayerPedId(), PlayerId()
+    if u.anim then
+        TaskStartScenarioInPlace(me, u.anim, 0, true)
+        Wait(u.ms)
+        ClearPedTasks(me)
+    else
+        RequestAnimDict('switch@trevor@trev_smoking_meth')
+        local t0 = GetGameTimer()
+        while not HasAnimDictLoaded('switch@trevor@trev_smoking_meth') and GetGameTimer() - t0 < 2000 do Wait(0) end
+        if HasAnimDictLoaded('switch@trevor@trev_smoking_meth') then
+            TaskPlayAnim(me, 'switch@trevor@trev_smoking_meth', 'trev_smoking_meth_loop', 8.0, -8.0, u.ms, 49, 0, false, false, false)
+        end
+        Wait(u.ms)
+    end
+    -- how much you've had lately
+    local now = GetGameTimer()
+    local recent = {}
+    for _, t in ipairs(high.uses) do if now - t < 600000 then recent[#recent + 1] = t end end
+    recent[#recent + 1] = now
+    high.uses = recent
+    if #recent >= 4 and item ~= 'weed' then
+        GMC.notify('Your stash', 'Too much. Your chest locks up and the world goes black.', 'error', 9000)
+        AnimpostfxPlay('DeathFailOut', 0, false)
+        SetPedToRagdoll(me, 20000, 20000, 0, false, false, false)
+        SetEntityHealth(me, math.max(110, GetEntityHealth(me) - 60))
+        Wait(20000)
+        AnimpostfxStopAll()
+        high.uses = {}
+        return
+    end
+    AnimpostfxPlay(u.fx, 3000, false)
+    SetPedMotionBlur(me, true)
+    if item == 'weed' then
+        SetEntityHealth(me, math.min(GetEntityMaxHealth(me), GetEntityHealth(me) + 25))
+    elseif item == 'meth' then
+        SetRunSprintMultiplierForPlayer(pid, 1.25)
+        RestorePlayerStamina(pid, 1.0)
+    elseif item == 'coke' then
+        SetPlayerMeleeWeaponDamageModifier(pid, 1.4)
+        SetPlayerWeaponDefenseModifier(pid, 0.8)
+        SetPlayerMeleeWeaponDefenseModifier(pid, 0.8)
+    end
+    GMC.notify('Your stash', u.text, 'success', 7000)
+    high.untilT = GetGameTimer() + 120000
+    local mine = high.untilT
+    CreateThread(function()
+        while GetGameTimer() < mine do
+            if item == 'meth' then RestorePlayerStamina(pid, 1.0) end
+            Wait(1000)
+        end
+        if high.untilT == mine then wearOff() GMC.notify('Your stash', 'It\'s wearing off.', 'inform', 5000) end
+    end)
+end
+
+function UseStash()
+    refresh()
+    if not S then return end
+    local opts = {}
+    for _, p in ipairs(C.Product) do
+        local n = S.stock[p.id] or 0
+        if n > 0 then
+            local u = USE[p.id]
+            opts[#opts + 1] = { label = ('%s (%d)'):format(p.label, n), value = p.id,
+                description = u and (u.verb .. '. Or sell it: walk around with it and buyers find you (D-pad Left), fill a gang\'s order, or sell at a club party.')
+                    or 'Take one out of the stash: no serial number, comes with a magazine.' }
+        end
+    end
+    if #opts == 0 then say('Your stash is empty. Buy product from a club dealer or at the compound.', 'inform') return end
+    local item = GMC.choose('Your stash', opts, 'What do you want to do with it?')
+    if not item then return end
+    local actions = USE[item] and { { label = USE[item].verb, value = 'use' }, { label = 'How do I sell it?', value = 'sell' } }
+        or { { label = 'Take one out', value = 'use' } }
+    local what = GMC.choose(item:sub(1, 1):upper() .. item:sub(2), actions)
+    if what == 'sell' then
+        say('Walk around on foot with it in your stash: people come up asking "You holding?" - press D-pad Left to sell. Gangs post orders on your phone (Clubs > Street gangs). At a club party, the club pays the best price.', 'inform')
+        return
+    end
+    if what ~= 'use' then return end
+    if IsPedInAnyVehicle(PlayerPedId(), false) and USE[item] then say('Not while you\'re driving.', 'error') return end
+    local ok, kind = lib.callback.await('gmc_turf:useStash', false, item)
+    if not ok then say(kind or 'Not now.', 'error') return end
+    if kind == 'gun' then say('You pull it out of the stash and check the clip. It\'s in your inventory.', 'success') return end
+    takeIt(item)
+end

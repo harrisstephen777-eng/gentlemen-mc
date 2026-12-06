@@ -200,3 +200,116 @@ RegisterNetEvent('gmc_dev:coll', function()
             GetNumberOfPedTextureVariations(ped, 11, d)))
     end
 end)
+
+RegisterNetEvent('gmc_dev:count', function()
+    local me = GetEntityCoords(PlayerPedId())
+    local function tally(pool)
+        local near, ambient, script = 0, 0, 0
+        for _, e in ipairs(GetGamePool(pool)) do
+            if #(GetEntityCoords(e) - me) < 150.0 and e ~= PlayerPedId() then
+                near = near + 1
+                if GetEntityPopulationType(e) == 7 then script = script + 1 else ambient = ambient + 1 end
+            end
+        end
+        return #GetGamePool(pool), near, ambient, script
+    end
+    local pt, pn, pa, ps = tally('CPed')
+    local vt, vn, va, vs = tally('CVehicle')
+    print(('[gmccount] peds: %d loaded, %d within 150m (%d ambient, %d script)  vehicles: %d loaded, %d within 150m (%d ambient, %d script)  at %.0f %.0f')
+        :format(pt, pn, pa, ps, vt, vn, va, vs, me.x, me.y))
+end)
+
+-- gmcpop <0-3> : try a population budget level live (3 = the most people and traffic the game allows)
+RegisterNetEvent('gmc_dev:pop', function(level)
+    SetPedPopulationBudget(level)
+    SetVehiclePopulationBudget(level)
+    print(('[gmcpop] population budget set to %d'):format(level))
+end)
+
+-- gmczones : measure where the city's neighborhoods are (centre + size) from the game's own zone map
+RegisterNetEvent('gmc_dev:zones', function(names)
+    local want = {}
+    for _, n in ipairs(names) do want[n] = { n = 0, x = 0.0, y = 0.0, minx = 1e9, maxx = -1e9, miny = 1e9, maxy = -1e9 } end
+    local k = 0
+    for x = -2200.0, 2200.0, 20.0 do
+        for y = -3000.0, 1200.0, 20.0 do
+            local z = GetNameOfZone(x, y, 30.0)
+            local w = want[z]
+            if w then
+                w.n = w.n + 1 w.x = w.x + x w.y = w.y + y
+                w.minx = math.min(w.minx, x) w.maxx = math.max(w.maxx, x) w.miny = math.min(w.miny, y) w.maxy = math.max(w.maxy, y)
+            end
+            k = k + 1
+            if k % 3000 == 0 then Wait(0) end
+        end
+    end
+    for name, w in pairs(want) do
+        if w.n > 0 then
+            print(('[gmczones] %s centre %.0f %.0f  area %d cells  box x %.0f..%.0f y %.0f..%.0f'):format(name, w.x / w.n, w.y / w.n, w.n, w.minx, w.maxx, w.miny, w.maxy))
+        else print('[gmczones] ' .. name .. ' not found') end
+    end
+end)
+
+RegisterNetEvent('gmc_dev:zoneat', function(list)
+    for _, p in ipairs(list) do print(('[gmczoneat] %s %s'):format(p[1], GetNameOfZone(p[2], p[3], p[4]))) end
+end)
+
+RegisterNetEvent('gmc_dev:near', function()
+    local me = PlayerPedId()
+    local p = GetEntityCoords(me)
+    print(('[gmcnear] me at %.1f %.1f %.1f zone %s'):format(p.x, p.y, p.z, GetNameOfZone(p.x, p.y, p.z)))
+    for _, ped in ipairs(GetGamePool('CPed')) do
+        if ped ~= me then
+            local d = #(GetEntityCoords(ped) - p)
+            if d < 25.0 then
+                local owner = GetEntityScript(ped)
+                print(('[gmcnear] %.1fm model %d mission %s script %s'):format(d, GetEntityModel(ped), tostring(IsEntityAMissionEntity(ped)), tostring(owner)))
+            end
+        end
+    end
+end)
+
+-- gmcgrid <cx> <cy> <floorZ> <half> : top-down height map around a point (read-only).
+-- '.' bare floor, 1-9 something that high (tenths of 2 m), '#' wall / full height, ' ' no floor
+RegisterNetEvent('gmc_dev:grid', function(cx, cy, fz, half)
+    local me = PlayerPedId()
+    local p = GetEntityCoords(me)
+    cx, cy, fz, half = cx or p.x, cy or p.y, fz or (p.z - 1.0), half or 15.0
+    local step = 0.5
+    local rows = {}
+    for y = cy + half, cy - half, -step do
+        local row = {}
+        for x = cx - half, cx + half, step do
+            local h = StartShapeTestRay(x, y, fz + 2.2, x, y, fz - 0.6, 1 + 16, me, 0)
+            local ret, hit, pos = GetShapeTestResult(h)
+            while ret == 1 do Wait(0) ret, hit, pos = GetShapeTestResult(h) end
+            local ch = ' '
+            if hit == true or hit == 1 then
+                local dz = pos.z - fz
+                if dz < 0.15 then ch = '.'
+                elseif dz > 2.0 then ch = '#'
+                else ch = tostring(math.min(9, math.floor(dz / 0.2))) end
+            end
+            row[#row + 1] = ch
+        end
+        rows[#rows + 1] = table.concat(row)
+    end
+    print(('[gmcgrid] x %.1f..%.1f (left->right), y %.1f..%.1f (top->bottom), floor %.2f, step %.1f'):format(cx - half, cx + half, cy + half, cy - half, fz, step))
+    for k, r in ipairs(rows) do print(('[gmcgrid] %03d %s'):format(k, r)) Wait(0) end
+end)
+
+-- gmcmodels a,b,c : which model names exist in the game files (read-only)
+RegisterNetEvent('gmc_dev:models', function(list)
+    local out = {}
+    for name in tostring(list):gmatch('[^,]+') do
+        local h = GetHashKey(name)
+        local ok = IsModelInCdimage(h)
+        local dims = ''
+        if ok then
+            local mn, mx = GetModelDimensions(h)
+            dims = ('%.1fx%.1fx%.1f'):format(mx.x - mn.x, mx.y - mn.y, mx.z - mn.z)
+        end
+        out[#out + 1] = name .. '=' .. (ok and ('yes ' .. dims) or 'no')
+    end
+    print('[gmcmodels] ' .. table.concat(out, ' | '))
+end)

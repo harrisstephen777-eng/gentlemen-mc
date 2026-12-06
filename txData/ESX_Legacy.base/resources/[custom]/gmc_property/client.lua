@@ -20,7 +20,7 @@ local function refresh()
     houseBlips = {}
     for _, h in ipairs(Config.Houses) do
         local mine = owns(h.id)
-        houseBlips[h.id] = GMC.blip(h.door, mine and 40 or 374, mine and 2 or 0, mine and ('Home: ' .. h.label) or ('For sale: %s ($%d)'):format(h.label, h.price))
+        houseBlips[h.id] = GMC.blip(h.door, mine and 40 or 374, mine and 2 or 0, mine and 'Your home' or 'Apartment for sale')
         if not mine then SetBlipAsShortRange(houseBlips[h.id], true) end
     end
     GMC.removeBlip(clubBlip)
@@ -33,7 +33,7 @@ end
 
 CreateThread(function()
     for _, g in ipairs(Config.Garages) do
-        local b = GMC.blip(g.point, 357, 3, g.label)
+        local b = GMC.blip(g.point, 357, 3, 'Garage')
         SetBlipAsShortRange(b, true)
     end
     local b = GMC.blip(Config.Impound.point, 68, 1, Config.Impound.label)

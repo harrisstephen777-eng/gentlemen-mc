@@ -6,15 +6,16 @@ Config.ActionKey = 51 -- E / D-pad Right
 -- guns from the motorcycle clubs, and who they buy from decides who they ride for.
 -- colour = blip colour of the territory.
 Config.Gangs = {
-    { id = 'crowns',   name = 'Chamberlain Crowns',  hood = 'Chamberlain Hills', center = vector3(-150.0, -1620.0, 33.0), radius = 170.0, colour = 27,
+    { id = 'crowns',   name = 'Chamberlain Crowns',  hood = 'Chamberlain Hills', center = vector3(-150.0, -1620.0, 33.0), radius = 120.0, colour = 27,
       models = { `g_m_y_ballaeast_01`, `g_m_y_ballaorig_01`, `g_m_y_ballasout_01` }, boss = 'Lil Pharaoh', likes = { 'coke', 'pistol' } },
-    { id = 'dukes',    name = 'Davis Dukes',         hood = 'Davis',             center = vector3(60.0, -1900.0, 21.5),   radius = 160.0, colour = 25,
+    -- 2026-12-05: moved out of Davis (it sat between the Crowns and the Lobos) to Little Seoul; centre measured from the game's zone map
+    { id = 'dukes',    name = 'Little Seoul Dukes',  hood = 'Little Seoul',      center = vector3(-649.0, -839.0, 40.0),  radius = 120.0, colour = 25,
       models = { `g_m_y_famca_01`, `g_m_y_famdnf_01`, `g_m_y_famfor_01` }, boss = 'Big Moe', likes = { 'weed', 'pistol' } },
-    { id = 'lobos',    name = 'Rancho Lobos',        hood = 'Rancho',            center = vector3(400.0, -1850.0, 27.5),  radius = 170.0, colour = 5,
+    { id = 'lobos',    name = 'Rancho Lobos',        hood = 'Rancho',            center = vector3(480.0, -2050.0, 30.0),  radius = 120.0, colour = 5, -- moved south 2026-12-05 (was 130 m from the Iron Saints); measured: RANCHO
       models = { `g_m_y_mexgoon_01`, `g_m_y_mexgoon_02`, `g_m_y_mexgoon_03` }, boss = 'Chuy', likes = { 'meth', 'smg' } },
-    { id = 'reapers',  name = 'Cypress Reapers',     hood = 'Cypress Flats',     center = vector3(850.0, -2170.0, 30.0),  radius = 180.0, colour = 1,
+    { id = 'reapers',  name = 'Cypress Reapers',     hood = 'Cypress Flats',     center = vector3(850.0, -2170.0, 30.0),  radius = 120.0, colour = 1,
       models = { `g_m_y_salvagoon_01`, `g_m_y_salvagoon_02`, `g_m_y_salvagoon_03` }, boss = 'Ghost', likes = { 'meth', 'smg' } },
-    { id = 'hermanos', name = 'El Burro Hermanos',   hood = 'El Burro Heights',  center = vector3(1340.0, -1640.0, 52.0), radius = 170.0, colour = 47,
+    { id = 'hermanos', name = 'El Burro Hermanos',   hood = 'El Burro Heights',  center = vector3(1340.0, -1640.0, 52.0), radius = 120.0, colour = 47,
       models = { `g_m_y_azteca_01`, `g_m_m_mexboss_02`, `g_m_y_mexgoon_02` }, boss = 'Tío Rafa', likes = { 'coke', 'weed' } },
 }
 
@@ -103,4 +104,63 @@ Config.Sneak = {
     cooldownMin = 20,                -- real minutes between tries
     near = 90.0,                     -- how close to a clubhouse counts as "being there"
     spring = 7.0,                    -- they pull their guns this close (or when you aim at one)
+}
+
+-- TERRITORY (2026-12-05, blocks): the city is cut into blocks (Turf.cell metres square).
+-- Every crew starts with the blocks right around its home (one block each way) and grows
+-- a block at a time, at random - wild crews grow faster and want more. A block belongs to
+-- one crew only, so territories never overlap.
+-- Take blocks yourself:
+--   * sell product on a block and get away clean (no cops on you, not robbed, still breathing
+--     cleanSeconds later). Enough clean sales there and the block is yours.
+--   * wipe out a crew: every block it held becomes yours.
+-- A crew's home block only falls when the crew does.
+Config.Turf = {
+    cell = 80.0,                     -- one block, in metres
+    startRadius = 1,                 -- blocks each way from home at the start (1 = 3x3)
+    growEveryMin = 6,                -- every this many real minutes each crew may grow
+    growBase = 0.10, growViolence = 0.45, -- chance to grow = base + violence x this
+    cellsBase = 12, cellsViolence = 40,   -- most blocks a crew wants = base + violence x this
+    raidViolence = 0.7,              -- crews this wild sometimes take a block off a neighbor
+    raidChance = 0.15,
+    claimOpen = 6,                   -- clean units sold on a block nobody holds to take it
+    claimHeld = 15,                  -- ...or on somebody else's block
+    cleanSeconds = 120,
+    decayEveryMin = 20, decay = 0.85, -- unfinished pushes fade
+    -- selling product on somebody else's ground: chance they find out, and come for you
+    foreign = 0.45, enemy = 0.8, neutral = 0.10,
+    repLoss = 4,
+    delay = { 20, 50 },
+    crew = { 3, 4 },
+    -- the more ground a gang holds, the more people it can carry
+    capBase = 20, capPerCell = 1.5,
+    hangersBase = 4, hangersPerCells = 4, hangersMax = 12, -- +1 on the corner per this many blocks
+    -- the city is hard on crews that won't fight back: every growEveryMin each crew may take a hit
+    -- (chance = threatChance x (1 - violence)): members gone and, often, a block lost to a wilder neighbor.
+    -- They hang on by a thread: never knocked below threatFloor this way.
+    threatChance = 0.35, threatLoss = { 1, 3 }, threatBlock = 0.6, threatFloor = 6,
+    -- THE DOMINANT CLUB (whoever holds the Compound) won't let anybody get as big as it is.
+    -- When a crew reaches domWatch x its numbers it recruits to stay ahead (domLead more than
+    -- the biggest rival) and goes after the rival: members cut, a block taken - and if the
+    -- rival is YOUR crew, it may send people for you.
+    domWatch = 0.75, domLead = { 5, 12 }, domRecruit = { 2, 5 },
+    domHit = 0.5, domHitLoss = { 2, 5 }, domHitPlayer = 0.3,
+    -- A GANG WITH NO BOSS (2026-12-05): kill the boss and it takes 3 game days to settle on a new one.
+    -- Meanwhile it's at its weakest: people scatter, it can't recruit or send anybody after you,
+    -- its blocks are as easy to take as open ground, each kill hurts it double, and its corner
+    -- crew is thin and goes down from a punch or a bullet.
+    leaderlessDays = 3, leaderlessScatter = 0.25, leaderlessDrift = { 1, 2 }, leaderlessBlock = 0.4,
+}
+
+-- BLACK MARKET on the corner: a gang's boss sells to anyone they're not at war with.
+-- Dearer than the Compound, but no license and no questions.
+Config.Corner = {
+    markup = 1.6,                    -- x the Compound's price for product
+    guns = {
+        { label = 'Pistol (no serial)', weapon = 'WEAPON_PISTOL', price = 3000 },
+        { label = 'Sawed-off shotgun (no serial)', weapon = 'WEAPON_SAWNOFFSHOTGUN', price = 4500 },
+        { label = 'Micro SMG (no serial)', weapon = 'WEAPON_MICROSMG', price = 7500, gangs = { lobos = true, reapers = true } },
+    },
+    drugs = { 'weed', 'meth', 'coke' },
+    lots = { 1, 5, 10 },
 }

@@ -155,7 +155,7 @@ local function plain(s) return (tostring(s or ''):gsub('%*%*', ''):gsub('\n\n', 
 -- works on a controller (D-pad up/down, A select, B back) and on a keyboard
 -- (arrows, Enter, Backspace). NO NUI focus: nothing can trap the input.
 local menu = nil -- { title, items = {{label, description, disabled}}, index, top, onSelect, onBack }
-local MAX_ROWS = 10
+local MAX_ROWS = 8
 local BLOCK = { 172, 173, 174, 175, 176, 177, 27, 47, 48, 51, 24, 25, 37, 44, 45, 140, 141, 142, 143, 80, 81, 82, 85, 99, 100 } -- pause (Start/Esc) is never blocked
 
 function GMC.isMenuOpen() return menu ~= nil end
@@ -191,13 +191,17 @@ end
 
 local function closeMenu() menu = nil end
 
+-- sizes: the menu is read from the couch on a TV, so it is drawn big
+local MS = { W = 0.36, title = 0.74, titleH = 0.060, rowH = 0.050, label = 0.58, foot = 0.46, footH = 0.040,
+    desc = 0.52, descLine = 0.0375, pad = 0.010 }
+
 local function drawMenu()
-    local X, W, Y = 0.02, 0.26, 0.05
-    local rowH = 0.034
+    local X, W, Y = 0.02, MS.W, 0.04
+    local rowH = MS.rowH
     -- title
-    DrawRect(X + W / 2, Y + 0.022, W, 0.044, 20, 20, 20, 235)
-    drawText(menu.title, X + 0.008, Y + 0.006, 0.55, 230, 180, 60)
-    local y = Y + 0.044
+    DrawRect(X + W / 2, Y + MS.titleH / 2, W, MS.titleH, 20, 20, 20, 235)
+    drawText(menu.title, X + MS.pad, Y + 0.006, MS.title, 230, 180, 60)
+    local y = Y + MS.titleH
     local n = #menu.items
     if menu.index < menu.top then menu.top = menu.index end
     if menu.index >= menu.top + MAX_ROWS then menu.top = menu.index - MAX_ROWS + 1 end
@@ -206,20 +210,20 @@ local function drawMenu()
         local sel = i == menu.index
         DrawRect(X + W / 2, y + rowH / 2, W, rowH, sel and 230 or 0, sel and 180 or 0, sel and 60 or 0, sel and 230 or 190)
         local c = it.disabled and 140 or (sel and 10 or 240)
-        drawText(it.label, X + 0.008, y + 0.004, 0.4, c, c, c)
+        drawText(it.label, X + MS.pad, y + 0.006, MS.label, c, c, c)
         y = y + rowH
     end
     -- footer: position + hint
-    DrawRect(X + W / 2, y + 0.014, W, 0.028, 20, 20, 20, 235)
-    drawText(('%d / %d      A select    B back'):format(menu.index, n), X + 0.008, y + 0.003, 0.33, 200, 200, 200)
-    y = y + 0.032
+    DrawRect(X + W / 2, y + MS.footH / 2, W, MS.footH, 20, 20, 20, 235)
+    drawText(('%d / %d      A select    B back'):format(menu.index, n), X + MS.pad, y + 0.005, MS.foot, 200, 200, 200)
+    y = y + MS.footH + 0.004
     -- description of the selected item
     local desc = menu.items[menu.index] and menu.items[menu.index].description
     if desc and desc ~= '' then
-        local lines = lineCount(desc, X + 0.008, y + 0.006, 0.36, X + W - 0.008)
-        local h = lines * 0.026 + 0.014
-        DrawRect(X + W / 2, y + h / 2, W, h, 0, 0, 0, 200)
-        drawText(desc, X + 0.008, y + 0.006, 0.36, 240, 240, 240, X + W - 0.008)
+        local lines = lineCount(desc, X + MS.pad, y + 0.008, MS.desc, X + W - MS.pad)
+        local h = lines * MS.descLine + 0.018
+        DrawRect(X + W / 2, y + h / 2, W, h, 0, 0, 0, 215)
+        drawText(desc, X + MS.pad, y + 0.008, MS.desc, 245, 245, 245, X + W - MS.pad)
     end
 end
 
@@ -331,15 +335,80 @@ lib.alertDialog = function(data)
 end
 
 -- Text entry with GTA's on-screen keyboard (works with the controller)
+-- Text entry with the controller (2026-12-05): GTA's own text box only takes a real
+-- keyboard on PC, so this is a letter grid. D-pad moves, A types the letter, B deletes
+-- (B on an empty line backs out), X adds a space, Start / the DONE key finishes.
+local PAD_KEYS = {
+    { 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J' },
+    { 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T' },
+    { 'U', 'V', 'W', 'X', 'Y', 'Z', '1', '2', '3', '4' },
+    { '5', '6', '7', '8', '9', '0', '-', "'", '&', '.' },
+    { 'SPACE', 'DEL', 'Aa', 'DONE' },
+}
+local function padText(x, y, scale, text, r, g, b, centre)
+    SetTextFont(4) SetTextScale(0.0, scale) SetTextColour(r or 255, g or 255, b or 255, 255)
+    if centre then SetTextCentre(true) end
+    BeginTextCommandDisplayText('STRING')
+    AddTextComponentSubstringPlayerName(text)
+    EndTextCommandDisplayText(x, y)
+end
+
 function GMC.keyboard(label, default, maxLen)
-    AddTextEntry('GMC_OSK', label or 'Enter text')
-    DisplayOnscreenKeyboard(1, 'GMC_OSK', '', default or '', '', '', '', maxLen or 30)
-    while UpdateOnscreenKeyboard() == 0 do
+    maxLen = maxLen or 30
+    local text = default or ''
+    local row, col, lower = 1, 1, false
+    local W, H = 0.044, 0.062
+    local x0, y0 = 0.5 - (10 * W) / 2, 0.36
+    local result = nil
+    local done = false
+    while not done do
         DisableAllControlActions(0)
+        -- moves (D-pad / left stick)
+        if IsDisabledControlJustPressed(0, 172) then row = row > 1 and row - 1 or #PAD_KEYS end
+        if IsDisabledControlJustPressed(0, 173) then row = row < #PAD_KEYS and row + 1 or 1 end
+        if IsDisabledControlJustPressed(0, 174) then col = col - 1 end
+        if IsDisabledControlJustPressed(0, 175) then col = col + 1 end
+        local n = #PAD_KEYS[row]
+        if col < 1 then col = n elseif col > n then col = 1 end
+        local key = PAD_KEYS[row][col]
+        local function add(ch) if #text < maxLen then text = text .. ch end end
+        if IsDisabledControlJustPressed(0, 201) or IsDisabledControlJustPressed(0, 191) then -- A
+            if key == 'SPACE' then add(' ')
+            elseif key == 'DEL' then text = text:sub(1, -2)
+            elseif key == 'Aa' then lower = not lower
+            elseif key == 'DONE' then result, done = text, true
+            else add(lower and key:lower() or key) end
+            PlaySoundFrontend(-1, 'SELECT', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
+        elseif IsDisabledControlJustPressed(0, 202) or IsDisabledControlJustPressed(0, 194) then -- B
+            if text == '' then result, done = nil, true else text = text:sub(1, -2) end
+            PlaySoundFrontend(-1, 'BACK', 'HUD_FRONTEND_DEFAULT_SOUNDSET', true)
+        elseif IsDisabledControlJustPressed(0, 203) then add(' ') -- X
+        elseif IsDisabledControlJustPressed(0, 199) or IsDisabledControlJustPressed(0, 200) then result, done = text, true -- Start
+        end
+        -- draw
+        DrawRect(0.5, 0.52, 10 * W + 0.04, 0.50, 10, 10, 14, 235)
+        padText(0.5, 0.285, 0.62, label or 'Type it in', 255, 215, 120, true)
+        DrawRect(0.5, 0.335, 10 * W, 0.045, 255, 255, 255, 30)
+        padText(0.5, 0.315, 0.7, text .. ((GetGameTimer() // 500) % 2 == 0 and '_' or ' '), 255, 255, 255, true)
+        for r, keys in ipairs(PAD_KEYS) do
+            local wide = #keys < 10
+            local kw = wide and (10 * W) / #keys or W
+            for c, k in ipairs(keys) do
+                local cx = x0 + (c - 0.5) * kw
+                local cy = y0 + (r - 0.5) * H + 0.03
+                local sel = r == row and c == col
+                DrawRect(cx, cy, kw - 0.004, H - 0.008, sel and 255 or 45, sel and 200 or 45, sel and 60 or 52, 255)
+                local shown = k
+                if #k == 1 and lower then shown = k:lower() end
+                padText(cx, cy - 0.019, 0.55, shown, sel and 20 or 255, sel and 20 or 255, sel and 20 or 255, true)
+            end
+        end
+        padText(0.5, y0 + #PAD_KEYS * H + 0.045, 0.42, 'D-pad: move    A: type    B: delete    X: space    Start: done', 200, 200, 200, true)
         Wait(0)
     end
-    if UpdateOnscreenKeyboard() ~= 1 then return nil end
-    return GetOnscreenKeyboardResult()
+    Wait(150)
+    if result then result = result:gsub('^%s+', ''):gsub('%s+$', '') end
+    return result
 end
 
 -- Input dialogs -> one step per field
@@ -373,3 +442,195 @@ lib.inputDialog = function(heading, rows)
     end
     return out
 end
+
+-- ===========================================================================
+-- FIGHT BACK (2026-12-05): gang and club members stand up for each other.
+-- GMC.fighter(ped, crew, opts) marks a ped. Hit one (or keep a gun pointed at one)
+-- and every one of that crew close by comes at you. Throw punches and it's a fist
+-- fight; pull a gun and they pull theirs.
+-- opts: weapon (what they carry), mortal (false keeps them unkillable),
+--       onProvoke(crew, why) once per fight, onKilled(ped) when you drop one.
+-- ===========================================================================
+local fighters = {}   -- ped -> { crew, opts, fists, dead }
+local angryAt = {}    -- crew -> game timer when it started
+
+function GMC.fighter(ped, crew, opts) if ped and ped ~= 0 then fighters[ped] = { crew = crew, opts = opts or {} } end end
+function GMC.crewAngry(crew) return angryAt[crew] ~= nil end
+-- knocked out, or came to and ran: leave them be
+function GMC.isDown(ped) local f = fighters[ped] return f ~= nil and (f.ko ~= nil or f.fled == true) end
+
+local function gunOut(me)
+    local w = GetSelectedPedWeapon(me)
+    return w ~= `WEAPON_UNARMED` and GetWeapontypeGroup(w) ~= `GROUP_MELEE`
+end
+
+local function provoke(crew, why)
+    local me = PlayerPedId()
+    local p = GetEntityCoords(me)
+    local armed = gunOut(me)
+    local first = not angryAt[crew]
+    angryAt[crew] = GetGameTimer()
+    local opts
+    for ped, f in pairs(fighters) do
+        if f.crew == crew and DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) and not f.ko and not f.fled and #(GetEntityCoords(ped) - p) < 45.0 then
+            opts = opts or f.opts
+            if f.opts.mortal ~= false then SetEntityInvincible(ped, false) end
+            FreezeEntityPosition(ped, false)
+            SetBlockingOfNonTemporaryEvents(ped, false)
+            SetPedFleeAttributes(ped, 0, false)
+            SetPedCombatAttributes(ped, 46, true)
+            if not armed and not f.started then
+                f.fists = true                       -- you threw a punch: fists, until you pull a gun
+                RemoveAllPedWeapons(ped, true)
+            elseif armed and f.fists then
+                f.fists = false
+                GiveWeaponToPed(ped, f.opts.weapon or `WEAPON_PISTOL`, 150, false, true)
+            elseif armed and not f.started then
+                GiveWeaponToPed(ped, f.opts.weapon or `WEAPON_PISTOL`, 150, false, true)
+            end
+            f.started = true
+            ClearPedTasks(ped)
+            TaskCombatPed(ped, me, 0, 16)
+        end
+    end
+    if first and opts and opts.onProvoke then CreateThread(function() opts.onProvoke(crew, why) end) end
+end
+GMC.provoke = provoke
+
+-- FIST FIGHTS DON'T KILL (2026-12-05): beaten with fists, they're knocked out instead.
+-- When they come to, they run. Knocked out or dead, you can go through their pockets.
+local KO_AT = 150 -- peds die at 100; a beating stops here
+local WEAPON_NAMES = {
+    [`WEAPON_PISTOL`] = 'WEAPON_PISTOL', [`WEAPON_MICROSMG`] = 'WEAPON_MICROSMG', [`WEAPON_SAWNOFFSHOTGUN`] = 'WEAPON_SAWNOFFSHOTGUN',
+    [`WEAPON_PUMPSHOTGUN`] = 'WEAPON_PUMPSHOTGUN', [`WEAPON_SMG`] = 'WEAPON_SMG',
+}
+
+local function knockOut(ped, f)
+    f.ko = GetGameTimer() + math.random(15000, 30000)
+    SetEntityHealth(ped, KO_AT + 10)
+    SetEntityInvincible(ped, true) -- fists can't finish them; a gun can (below)
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    ClearPedTasksImmediately(ped)
+    SetPedToRagdoll(ped, 6000, 6000, 0, false, false, false)
+end
+
+local function wakeUp(ped, f)
+    f.ko, f.fled = nil, true
+    SetEntityInvincible(ped, false)
+    ClearPedTasksImmediately(ped)
+    SetPedKeepTask(ped, true)
+    TaskSmartFleePed(ped, PlayerPedId(), 300.0, -1, false, false)
+    PlayAmbientSpeech1(ped, 'GENERIC_FRIGHTENED_HIGH', 'SPEECH_PARAMS_FORCE_SHOUTED')
+    SetTimeout(60000, function() if DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) end end)
+end
+
+local lootShown = false
+local function loot(ped, f)
+    f.looted = true
+    local me = PlayerPedId()
+    TaskTurnPedToFaceEntity(me, ped, 700)
+    Wait(600)
+    if GMC.loadAnimDict and GMC.loadAnimDict('pickup_object') then
+        TaskPlayAnim(me, 'pickup_object', 'pickup_low', 8.0, -8.0, 1200, 0, 0, false, false, false)
+    end
+    Wait(1200)
+    local ok, msg = lib.callback.await('gmc_basics:loot', false, WEAPON_NAMES[f.opts.weapon or 0])
+    if ok then
+        RemoveAllPedWeapons(ped, true)
+        GMC.notify('Took it', ('You went through their pockets: %s.'):format(msg), 'success')
+    elseif msg then
+        GMC.notify('Not now', msg, 'error')
+    end
+end
+
+CreateThread(function()
+    local aimSince, aimCrew = nil, nil
+    while true do
+        local sleep = 1000
+        if next(fighters) then
+            sleep = 150
+            local me = PlayerPedId()
+            local p = GetEntityCoords(me)
+            local armed = gunOut(me)
+            local carHit = IsPedInAnyVehicle(me, false) and not armed -- bumping somebody with the bike isn't a fight
+            for ped, f in pairs(fighters) do
+                if not DoesEntityExist(ped) then
+                    fighters[ped] = nil
+                else
+                    -- a real punch, swing or shot from you (being jostled in a crowd doesn't count)
+                    if HasEntityBeenDamagedByEntity(ped, me, true) then
+                        local byWeapon = HasEntityBeenDamagedByWeapon(ped, 0, 2) or HasEntityBeenDamagedByWeapon(ped, 0, 1)
+                        ClearEntityLastDamageEntity(ped)
+                        ClearEntityLastWeaponDamage(ped)
+                        if byWeapon and not carHit then provoke(f.crew, 'hit') end
+                    end
+                    if IsPedDeadOrDying(ped, true) then
+                        if not f.dead then
+                            f.dead = true
+                            if GetPedSourceOfDeath(ped) == me then
+                                if angryAt[f.crew] == nil then provoke(f.crew, 'killed') end
+                                if f.opts.onKilled then local cb = f.opts.onKilled CreateThread(function() cb(ped) end) end
+                            end
+                        end
+                    elseif f.ko then
+                        -- down and out; a gun can still finish them
+                        if armed and f.opts.mortal ~= false then SetEntityInvincible(ped, false) end
+                        if GetGameTimer() > f.ko then wakeUp(ped, f)
+                        elseif not IsPedRagdoll(ped) then SetPedToRagdoll(ped, 5000, 5000, 0, false, false, false) end
+                    elseif f.started and f.fists and not f.fled and GetEntityHealth(ped) < KO_AT then
+                        knockOut(ped, f)
+                    elseif f.started and f.fists and armed then
+                        provoke(f.crew, 'gun') -- you pulled a gun in a fist fight: now they do too
+                    end
+                    if f.dead == true and f.byMe == nil then f.byMe = GetPedSourceOfDeath(ped) == me end
+                end
+            end
+            -- standing over somebody who came at you and lost: go through their pockets
+            local near, nf = nil, nil
+            if not IsPedInAnyVehicle(me, false) and not IsEntityDead(me) and not (GMC.isMenuOpen and GMC.isMenuOpen()) then
+                for ped, f in pairs(fighters) do
+                    if not f.looted and (f.ko or (f.dead and f.byMe)) and DoesEntityExist(ped) and #(GetEntityCoords(ped) - p) < 1.8 then near, nf = ped, f break end
+                end
+            end
+            if near then
+                sleep = 0
+                if not lootShown then GMC.prompt('[E] Take their money and gun') lootShown = true end
+                if IsControlJustReleased(0, 51) then
+                    GMC.prompt(nil) lootShown = false
+                    loot(near, nf)
+                end
+            elseif lootShown then
+                GMC.prompt(nil) lootShown = false
+            end
+            -- a gun held on one of them: they give you a second, then come at you
+            local ok, target = GetEntityPlayerIsFreeAimingAt(PlayerId())
+            local tf = ok and target and fighters[target]
+            if tf and armed and not angryAt[tf.crew] then
+                if aimCrew ~= tf.crew then aimSince, aimCrew = GetGameTimer(), tf.crew end
+                if GetGameTimer() - aimSince > 2500 then provoke(tf.crew, 'aim') aimSince, aimCrew = nil, nil end
+            else
+                aimSince, aimCrew = nil, nil
+            end
+            -- it's over when you're dead or long gone
+            for crew in pairs(angryAt) do
+                local near = false
+                for ped, f in pairs(fighters) do
+                    if f.crew == crew and DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) and #(GetEntityCoords(ped) - p) < 150.0 then near = true break end
+                end
+                if IsEntityDead(me) or not near then
+                    angryAt[crew] = nil
+                    for ped, f in pairs(fighters) do
+                        if f.crew == crew and DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) and not f.ko and not f.fled then
+                            f.started, f.fists = nil, nil
+                            ClearPedTasks(ped)
+                            GiveWeaponToPed(ped, f.opts.weapon or `WEAPON_PISTOL`, 150, false, false)
+                            SetCurrentPedWeapon(ped, `WEAPON_UNARMED`, true)
+                            if f.opts.mortal == false then SetEntityInvincible(ped, true) end
+                        end
+                    end
+                end
+            end
+        end
+        Wait(sleep)
+    end
+end)

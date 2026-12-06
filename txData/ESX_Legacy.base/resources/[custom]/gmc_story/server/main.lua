@@ -468,3 +468,36 @@ end, true)
 
 -- for server/jobs.lua (the prospect jobs)
 StoryNearClub = nearClub
+
+
+-- You started a fight with a club's members at their clubhouse (2026-12-05).
+-- They remember it; if it's your own club, that's a brother you put hands on.
+local lastAssault = {}
+RegisterNetEvent('gmc_story:assault', function(clubId, killed, officer)
+    local src = source
+    local c = CLUB_BY_ID[clubId]
+    local id = identifierOf(src)
+    if not c or not id then return end
+    local k = id .. clubId .. tostring(killed)
+    if not killed and lastAssault[k] and os.time() - lastAssault[k] < 60 then return end
+    lastAssault[k] = os.time()
+    if GetResourceState('gmc_turf') == 'started' then
+        pcall(function() exports.gmc_turf:AddStanding(id, clubId, killed and -20 or -6) end)
+    end
+    local m = memberOf(id)
+    if m and m.clubId == clubId then
+        if (m.rank or 0) < 2 then
+            pcall(function() exports.gmc_club:AddStrike(id, killed and 'killed a brother' or 'put hands on a brother') end)
+        else
+            pcall(function() exports.gmc_club:AddRep(id, killed and -60 or -15) end)
+        end
+    end
+    -- killing an officer: the whole club wants you dead (a feud in gmc_gangs), and the club loses a man
+    if killed and GetResourceState('gmc_turf') == 'started' then
+        pcall(function() exports.gmc_turf:SetClubMembers(clubId, math.max(0, exports.gmc_turf:ClubMembers(clubId) - 1), false) end)
+    end
+    if killed and officer and GetResourceState('gmc_gangs') == 'started' then
+        pcall(function() exports.gmc_gangs:MarkFor(id, clubId, ('You killed %s, %s.'):format(c.leader, c.title)) end)
+    end
+    print(('[gmc_story] %s %s a %s %s'):format(GetPlayerName(src), killed and 'killed' or 'fought', c.club, officer and 'OFFICER' or 'member'))
+end)

@@ -17,7 +17,7 @@ CreateThread(function() Wait(5000) TriggerServerEvent('gmc_myclub:sync') end)
 -- Patch Maker ---------------------------------------------------------------
 
 CreateThread(function()
-    local b = GMC.blip(P.coords, 75, 40, 'Patch Maker (vests & new clubs)')
+    local b = GMC.blip(P.coords, 75, 40, 'Patch Maker')
     SetBlipAsShortRange(b, true)
     while true do
         Wait(2000)
@@ -853,12 +853,18 @@ exports('HasClub', function() return club and club.name or false end)
 
 exports('AskToJoin', function(ped)
     if not club then return end
-    local ok, result = lib.callback.await('gmc_myclub:recruit', false, GetEntityModel(ped))
+    -- already rides? (on a bike right now, or a Lost-style biker)
+    local veh = GetVehiclePedIsIn(ped, false)
+    local rider = (veh ~= 0 and GetVehicleClass(veh) == 8) or GetPedRelationshipGroupHash(ped) == `AMBIENT_GANG_LOST`
+    local ok, result = lib.callback.await('gmc_myclub:recruit', false, GetEntityModel(ped), rider)
     if not ok then GMC.notify(club.name, result, 'error') return end
     if result then
         GMC.notify(club.name, ('"Hell yeah, I\'m in." Welcome your new Prospect, "%s". /myclub to see your roster.'):format(result), 'success', 10000)
-        TaskWanderStandard(ped, 10.0, 10)
+        if veh ~= 0 then TaskVehicleDriveWander(ped, veh, 14.0, 786603) else TaskWanderStandard(ped, 10.0, 10) end
         SetPedAsNoLongerNeeded(ped)
+    elseif rider then
+        local rl = { '"I ride alone, man. Always have."', '"Patch? I\'ve been burned by clubs before. Not yet."', '"Let me see your guys ride first."', '"Maybe. Find me again sometime."' }
+        GMC.notify(club.name, rl[math.random(#rl)], 'inform')
     else
         local lines = { '"I\'m a respectable citizen. No."', '"I got a job and a mortgage, man."', '"Bikers? Not my scene, man."', '"I got a family, I can\'t."', '"Never heard of you. Prove yourself first."', '"Maybe when your club is bigger."', '"No thanks."' }
         GMC.notify(club.name, lines[math.random(#lines)], 'inform')

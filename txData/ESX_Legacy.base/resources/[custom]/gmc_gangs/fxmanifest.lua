@@ -7,7 +7,7 @@ description 'Street gangs and their neighborhood territories. They buy their dru
 version '1.0.0'
 
 shared_script '@ox_lib/init.lua'
-shared_scripts { '@gmc_time/shared.lua', 'config.lua' }
+shared_scripts { '@gmc_time/shared.lua', 'config.lua', 'zones.lua' }
 client_scripts { '@gmc_basics/util.lua', 'client.lua' }
 server_scripts { '@oxmysql/lib/MySQL.lua', 'server.lua' }
 

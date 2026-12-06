@@ -134,7 +134,7 @@ end
 CreateThread(function()
     local b = AddBlipForCoord(CH.clerk.x, CH.clerk.y, CH.clerk.z)
     SetBlipSprite(b, CH.blip.sprite) SetBlipColour(b, CH.blip.colour) SetBlipScale(b, 0.85) SetBlipAsShortRange(b, true)
-    BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('City Hall (licenses & registration)') EndTextCommandSetBlipName(b)
+    BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('City Hall') EndTextCommandSetBlipName(b)
 end)
 
 CreateThread(function()

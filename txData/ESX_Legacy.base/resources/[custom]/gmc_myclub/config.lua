@@ -105,6 +105,9 @@ Config.Ranks = { [0] = 'Prospect', [1] = 'Patched Member', [2] = 'Road Captain',
 Config.RecruitBaseChance = 6       -- % when you ask a stranger
 Config.RecruitPerMember = 0.2      -- +% per member you already have (a bigger club is more attractive)
 Config.RecruitMaxChance = 15
+-- somebody who already rides (on a bike when you ask) is far more likely to say yes (2026-12-05)
+Config.RecruitRiderChance = 30
+Config.RecruitRiderMax = 55
 Config.ExconChance = 70           -- % for someone who just got out of Bolingbroke
 Config.RecruitCooldownSec = 15     -- between asks
 Config.ApproachEveryMin = 6        -- real minutes between strangers walking up to ask to join (at most)

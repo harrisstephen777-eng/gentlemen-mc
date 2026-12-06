@@ -200,7 +200,7 @@ CreateThread(function()
         if busy and not IsPauseMenuActive() then
             local now = GetGameTimer()
             -- messages, top right, newest on top
-            local W, R = 0.30, noteRight
+            local W, R = 0.36, noteRight
             local L = R - W
             local y = 0.035
             for i = #notes, 1, -1 do
@@ -213,13 +213,13 @@ CreateThread(function()
                 if a > 0 then
                     local c = COLORS[n.kind] or COLORS.inform
                     local tx = L + 0.014
-                    local nl = n.text ~= '' and lines(n.text, tx, y, 0.46, tx, R - 0.01) or 0
-                    local h = 0.014 + (n.title ~= '' and 0.036 or 0) + nl * 0.031 + 0.010
+                    local nl = n.text ~= '' and lines(n.text, tx, y, 0.56, tx, R - 0.01) or 0
+                    local h = 0.016 + (n.title ~= '' and 0.044 or 0) + nl * 0.039 + 0.012
                     DrawRect(L + W / 2, y + h / 2, W, h, 8, 8, 10, math.floor(a * 0.88))
                     DrawRect(L + 0.0025, y + h / 2, 0.005, h, c[1], c[2], c[3], a)
                     local ty = y + 0.008
-                    if n.title ~= '' then draw(n.title, tx, ty, 0.55, c, a) ty = ty + 0.036 end
-                    if n.text ~= '' then draw(n.text, tx, ty, 0.46, { 245, 245, 245 }, a, tx, R - 0.01) end
+                    if n.title ~= '' then draw(n.title, tx, ty, 0.66, c, a) ty = ty + 0.044 end
+                    if n.text ~= '' then draw(n.text, tx, ty, 0.56, { 245, 245, 245 }, a, tx, R - 0.01) end
                     y = y + h + 0.008
                 end
             end
@@ -246,5 +246,54 @@ CreateThread(function()
         else
             Wait(100)
         end
+    end
+end)
+
+-- A busy city: ask the game for its biggest population budget (people and traffic).
+CreateThread(function()
+    while true do
+        SetPedPopulationBudget(3)
+        SetVehiclePopulationBudget(3)
+        Wait(10000)
+    end
+end)
+
+-- ===========================================================================
+-- CONTROLLER GUNS (2026-12-05): LT pulls your gun out (and aims), RT shoots.
+-- With nothing in your hands, pressing LT takes out the best gun you carry
+-- (through ox_inventory, so ammo and serial numbers stay right). Holding LT then
+-- aims it and RT fires - GTA's own controls.
+-- ===========================================================================
+local GUN_ORDER = { 'WEAPON_CARBINERIFLE', 'WEAPON_ASSAULTRIFLE', 'WEAPON_MICROSMG', 'WEAPON_SMG', 'WEAPON_PUMPSHOTGUN',
+    'WEAPON_SAWNOFFSHOTGUN', 'WEAPON_COMBATPISTOL', 'WEAPON_PISTOL50', 'WEAPON_PISTOL', 'WEAPON_SNSPISTOL', 'WEAPON_REVOLVER', 'WEAPON_STUNGUN' }
+
+local function bestGunSlot()
+    local items = exports.ox_inventory:GetPlayerItems() or {}
+    local bySlot = {}
+    for _, it in pairs(items) do
+        if it and it.name and it.slot then bySlot[it.name] = bySlot[it.name] or it.slot end
+    end
+    for _, name in ipairs(GUN_ORDER) do if bySlot[name] then return bySlot[name] end end
+    for name, slot in pairs(bySlot) do
+        if name:find('^WEAPON_') and GetWeapontypeGroup(joaat(name)) ~= `GROUP_MELEE` and name ~= 'WEAPON_FLASHLIGHT' then return slot end
+    end
+end
+
+CreateThread(function()
+    local busyUntil = 0
+    while true do
+        local ped = PlayerPedId()
+        if IsControlJustPressed(0, 25) and GetGameTimer() > busyUntil and not IsPedInAnyVehicle(ped, false)
+            and not IsEntityDead(ped) and not IsPauseMenuActive() then
+            local armed = exports.ox_inventory:getCurrentWeapon()
+            if not armed then
+                local slot = bestGunSlot()
+                if slot then
+                    busyUntil = GetGameTimer() + 1500
+                    exports.ox_inventory:useSlot(slot)
+                end
+            end
+        end
+        Wait(0)
     end
 end)

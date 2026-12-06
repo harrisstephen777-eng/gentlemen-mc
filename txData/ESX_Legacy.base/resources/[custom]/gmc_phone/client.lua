@@ -9,7 +9,6 @@ local prop = nil
 
 local ALL_APPS = {
     { id = 'cab',      label = 'Cab',      glyph = 'TAXI', color = { 250, 196, 32 },  fg = { 25, 25, 25 } },
-    { id = 'maps',     label = 'Maps',     glyph = 'GPS',  color = { 38, 132, 255 },  fg = { 255, 255, 255 } },
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
     { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
@@ -309,12 +308,18 @@ local function openApp(a)
         end
         if t.date then rows[#rows + 1] = { label = 'Today', info = t.date, big = true } end
         rows[#rows + 1] = { label = 'Tonight', info = t.party }
-        if t.nextHoliday then rows[#rows + 1] = { label = 'Next holiday (every club parties)', info = t.nextHoliday } end
-        if t.shops ~= '' then rows[#rows + 1] = { label = 'Shops', info = t.shops } end
+        -- the week's club parties, soonest first (2026-12-05: up top so they're easy to find)
+        local today = GlobalState.gmcTime and GlobalState.gmcTime.day
+        rows[#rows + 1] = { label = 'Club party nights', info = '20:00 - 04:00 at the clubhouse', big = true }
         for _, w in ipairs(t.week) do
             local d, club = w.label:match('^(.-): (.+)$')
-            rows[#rows + 1] = { label = (d or 'Party') .. ' party', info = club or w.label }
+            local inDays = today and ((w.night - today) % 7) or nil
+            local when = inDays == 0 and 'TONIGHT' or (inDays == 1 and 'tomorrow' or (inDays and ('in %d days'):format(inDays) or ''))
+            rows[#rows + 1] = { label = ('%s  -  %s'):format(d or '?', club or w.label), info = when }
         end
+        if t.nextHoliday then rows[#rows + 1] = { label = 'Next holiday (every club parties)', info = t.nextHoliday } end
+        if t.shops ~= '' then rows[#rows + 1] = { label = 'Shops', info = t.shops } end
+
         if t.history and #t.history > 0 then
             local went = 0
             for _, h in ipairs(t.history) do if h.status == 'attended' then went = went + 1 end end
@@ -353,6 +358,10 @@ local function openApp(a)
                     if #g == 0 then g[1] = { label = 'No signal', info = 'Try again in a moment.' } end
                     return { title = 'Street gangs', rows = g, info = 'Gangs buy product from the clubs. Fill their orders and they ride with you.' }
                 end }
+        end
+        if GetResourceState('gmc_story') == 'started' then
+            local ok, r = pcall(function() return exports.gmc_story:OldLadyRow() end)
+            if ok and r then rows[#rows + 1] = { label = r.label, info = r.info, act = r.act } end
         end
         info = 'Clubs, street gangs, your stash - and where you stand with everyone.'
     end
