@@ -345,6 +345,8 @@ lib.callback.register('gmc_story:attend', function(src, index)
     if not identifier or not club or not IsPartyNight(club, t) then return false end
     if not nearClub(src, club, 60.0) then return false end
     local pd = GmcTime.PartyDay(t)
+    -- your own club called a mandatory for this party: it counts as the club's party (2026-12-06)
+    pcall(function() exports.gmc_myclub:MandatoryAttended(src, club.id, pd) end)
     -- update.await returns the rows changed: 0 = already counted for this party
     local changed = MySQL.update.await('INSERT IGNORE INTO gmc_party_log (identifier, club_id, party_day) VALUES (?, ?, ?)',
         { identifier, club.id, pd })

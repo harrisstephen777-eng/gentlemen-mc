@@ -256,6 +256,7 @@ lib.callback.register('gmc_gangs:excon', function(src, choice)
         if not m or gangGone(m.gang) then return false, 'You\'re not in a gang.' end
         G.size[m.gang] = math.min(gangCap(m.gang) + 5, (G.size[m.gang] or 0) + 1)
         addRep(x.identifier, m.gang, 3)
+        G.loyalTo = G.loyalTo or {} G.loyalTo[x.identifier] = (G.loyalTo[x.identifier] or 0) + 1
         save()
         return true, ('"The %s? Yeah. I need people right now." The set just got bigger.'):format(GANG[m.gang].name)
     end
@@ -298,7 +299,9 @@ CreateThread(function()
                 for _, h in ipairs(hostPlaces()) do
                     if #(here - h.at) < h.r and not isWiped(h.key) then host = h break end
                 end
-                if host and math.random() < C.Sneak.chance then
+                -- out without your cut, nobody's got your back: easier to come at (user rule 2026-12-06)
+                local cut = Player(src).state.gmcCut
+                if host and math.random() < C.Sneak.chance * (cut and 1.0 or 2.0) then
                     local active = {}
                     for key in pairs(list) do if key ~= host.key and membersOf(key) > 0 then active[#active + 1] = key end end
                     if #active > 0 then
@@ -431,7 +434,9 @@ local function viewFor(src)
     if G.offers[id] and club and not isOwn(club.key) and stanceOf(loyalty(G.offers[id], club.key)) ~= 'ally' then
         clubWarn = club.name
     end
-    return { clubOwn = club and isOwn(club.key) or false, club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news, myGang = myGang or false,
+    for _, gv in ipairs(gangs) do gv.pboss = G.pboss and G.pboss[gv.id] and G.pboss[gv.id].name or nil end
+    return { boss = BossView and BossView(id, myGang) or nil,
+        clubOwn = club and isOwn(club.key) or false, club = club and club.name or false, gangs = gangs, requests = reqs, news = G.news, myGang = myGang or false,
         offer = G.offers[id] or false, offerWarn = clubWarn, summons = summons, marked = marked, feuds = feuds, dead = dead, rebuildAt = FD.rebuildAt }
 end
 
@@ -513,6 +518,7 @@ lib.callback.register('gmc_gangs:leaveGang', function(src)
     local m = x and G.members[x.identifier]
     if not m then return false, 'You\'re not in a gang.' end
     G.members[x.identifier] = nil
+    if BossLeft then BossLeft(x.identifier, m.gang) end
     addRep(x.identifier, m.gang, RC.quit)
     if G.summons[x.identifier] and G.summons[x.identifier].gang == m.gang then G.summons[x.identifier] = nil end
     save()
@@ -653,6 +659,7 @@ CreateThread(function()
             if t.abs > (G.lastDay or t.abs) then
                 G.lastDay = t.abs
                 dailyTick()
+                if BossDaily then BossDaily() end
                 changed = true
             end
             local m = absMin(t)
@@ -877,6 +884,37 @@ end
 
 -- one random step outward for a crew; wild crews sometimes bite a block off a neighbor
 local DIRS = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }
+-- (2026-12-06, user: "the clubs' territory should be around wherever their clubhouse is")
+local function inReach(k, key)
+    local b = BASES[key]
+    if not b or OutOfTown[key] then return true end
+    return #(cellCentre(k) - b) <= (T.maxReach or 420.0)
+end
+-- drop blocks that are too far from home or cut off from it; home is always held
+local function prune()
+    local changed = 0
+    for key, b in pairs(BASES) do
+        if not isWiped(key) then
+            local home = homeCell(key)
+            if G.cells[home] ~= key then G.cells[home] = key changed = changed + 1 end
+            local seen, queue = { [home] = true }, { home }
+            while #queue > 0 do
+                local k = table.remove(queue)
+                local ix, iy = cellXY(k)
+                for _, d in ipairs(DIRS) do
+                    local nk = cellKey(ix + d[1], iy + d[2])
+                    if not seen[nk] and G.cells[nk] == key and inReach(nk, key) then seen[nk] = true queue[#queue + 1] = nk end
+                end
+            end
+            for k, o in pairs(G.cells) do
+                if o == key and not seen[k] then G.cells[k] = nil changed = changed + 1 end
+            end
+        end
+    end
+    if changed > 0 then print(('[gmc_gangs] turf tidy: %d blocks fixed (too far from home / cut off)'):format(changed)) end
+    return changed
+end
+PruneFn = prune
 local function grow(key)
     local open, rival = {}, {}
     for k, owner in pairs(G.cells) do
@@ -886,8 +924,8 @@ local function grow(key)
                 local nk = cellKey(ix + d[1], iy + d[2])
                 local o = G.cells[nk]
                 if not o then
-                    if landOk(nk, key) then open[#open + 1] = nk end
-                elseif o ~= key and nk ~= homeCell(o) and not isWiped(o) then
+                    if landOk(nk, key) and inReach(nk, key) then open[#open + 1] = nk end
+                elseif o ~= key and nk ~= homeCell(o) and not isWiped(o) and inReach(nk, key) then
                     rival[#rival + 1] = nk
                 end
             end
@@ -896,6 +934,8 @@ local function grow(key)
     local v = violence(key)
     if #rival > 0 and v >= T.raidViolence and math.random() < T.raidChance then
         local k = rival[math.random(#rival)]
+        -- (2026-12-06) it's a fight everybody hears about first, not a done deal
+        if ClashFn and ClashFn(key, G.cells[k], k) then return true end
         claim(k, key, ('taken from the %s'):format(ownerName(G.cells[k])))
         return true
     end
@@ -950,8 +990,8 @@ local function domWatch()
         setMembers(dom.key, domN, false)
     end
     local changedBlocks = false
-    -- 2) cut the rival down
-    if math.random() < T.domHit then
+    -- 2) cut the rival down (2026-12-06: announced first; it only lands if they win the fight)
+    local function doHit()
         local have = membersOf(big)
         local loss = math.min(math.random(T.domHitLoss[1], T.domHitLoss[2]), math.max(0, have - T.threatFloor))
         if loss > 0 then setMembers(big, have - loss, false) end
@@ -977,6 +1017,10 @@ local function domWatch()
         news(line)
         notifyAll(dom.name or 'The Compound', line, 'warning')
         print(('[gmc_gangs] dominant %s (%d) hit %s (%d -> %d)'):format(dom.key, domN, big, have, have - loss))
+        changedBlocks = true
+    end
+    if math.random() < T.domHit and not (ClashFn and ClashFn(dom.key, big, nil, function() doHit() pushCells() end)) then
+        doHit()
         -- 3) and if it's your crew getting big, they may come for you
         for _, sid in ipairs(GetPlayers()) do
             local s = tonumber(sid)
@@ -1000,6 +1044,12 @@ CreateThread(function()
         G.zones, G.press = nil, nil -- (the earlier neighborhood version)
     end
     G.cellPress = G.cellPress or {}
+    -- (2026-12-06) the Reapers moved to Strawberry: they take their new home blocks
+    if not G.reapersMoved then
+        G.reapersMoved = true
+        if not isWiped('gang:reapers') and restoreHomeFn then restoreHomeFn('gang:reapers') end
+    end
+    prune()
     save()
     local n = 0 for _ in pairs(G.cells) do n = n + 1 end
     print(('[gmc_gangs] territory: %d blocks held'):format(n))
@@ -1014,6 +1064,7 @@ CreateThread(function()
                 if grow(key) then changed = true end
             end
         end
+        if prune() > 0 then changed = true end
         -- the calm crews get pushed around: robbed, beaten, run off their corners
         for key in pairs(BASES) do
             local v = violence(key)
@@ -1493,6 +1544,7 @@ lib.callback.register('gmc_gangs:robStart', function(src, clubId)
     return true
 end)
 lib.callback.register('gmc_gangs:robClub', function(src, clubId)
+    pcall(function() exports.gmc_myclub:ClubActivity(src, 'rob') end) -- club life: a robbery counts
     local x = xp(src)
     local rb = robbing[src]
     if not x or not rb or rb.club ~= clubId or os.time() - rb.at > 600 or not atClubhouse(src, clubId) then return false, 'Huh?' end
@@ -1510,11 +1562,17 @@ end)
 -- DELIVERY VANS: the dominant club runs product and guns to its people. Anybody can
 -- hit one; the dominant club wants you dead after.
 local deliveryFor = {} -- src -> os.time() a van was sent near them
+-- you drove off with the van: the load is yours to unload, so the clock restarts
+lib.callback.register('gmc_gangs:vanTaken', function(src)
+    if deliveryFor[src] then deliveryFor[src] = os.time() end
+    return true
+end)
 lib.callback.register('gmc_gangs:robDelivery', function(src)
     local x = xp(src)
-    if not x or not deliveryFor[src] or os.time() - deliveryFor[src] > 900 then return false end
+    if not x or not deliveryFor[src] or os.time() - deliveryFor[src] > 2400 then return false end
     deliveryFor[src] = nil
     local what = haul(src, x, 3, math.random(1, 2))
+    pcall(function() exports.gmc_myclub:ClubActivity(src, 'rob') end) -- club life: a robbery counts
     local ok, dom = pcall(function() return exports.gmc_turf:Dominant() end)
     if ok and dom and dom.key then mark(x.identifier, dom.key, 'You hit their delivery van.') end
     save()
@@ -1577,6 +1635,7 @@ RegisterNetEvent('gmc_gangs:bossKilled', function(gid)
     if not x or not g or gangGone(gid) then return end
     if bossDead[gid] and os.time() - bossDead[gid] < 120 then return end
     bossDead[gid] = os.time()
+    if MutinyBossDown and MutinyBossDown(src, x, gid) then return end
     if leaderless(gid) then return end
     local old = (g.boss and g.boss ~= NOBODY) and g.boss or 'The boss'
     -- nobody runs them for 3 game days: some of them scatter right away
@@ -1618,3 +1677,395 @@ end)
 exports('News', function(n) local out = {} for i = 1, math.min(n or 3, #(G and G.news or {})) do out[i] = G.news[i] end return out end)
 exports('OwnerName', function(key) return key and ownerName(key) or nil end)
 exports('IsLeaderless', function(gid) return leaderless(gid) end)
+
+-- gmcgiveload <playerId>: hand a player one van load (to make up for a van the scripts lost)
+RegisterCommand('gmcgiveload', function(src, a)
+    if src ~= 0 then return end
+    local s = tonumber(a[1])
+    if not s then for _, id in ipairs(GetPlayers()) do s = tonumber(id) end end -- no id: the (only) player online
+    local x = s and ESX.GetPlayerFromId(s)
+    if not x then print(('gmcgiveload: no ESX player for id %s (online: %s)'):format(tostring(s), table.concat(GetPlayers(), ','))) return end
+    local what = haul(s, x, 3, math.random(1, 2))
+    save()
+    TriggerClientEvent('ox_lib:notify', s, { title = 'Street', description = ('The load from that van is in your stash: %s.'):format(what), type = 'success', duration = 10000 })
+    print(('[gmc_gangs] gave %s a van load: %s'):format(x.getName(), what))
+end, true)
+exports('AddNews', function(text) if G and text then news(text) end end)
+
+-- gangs riding with a club (they come to its parties, 2026-12-06)
+exports('GangAllies', function(clubKey)
+    local out = {}
+    if not G then return out end
+    for _, g in ipairs(C.Gangs) do
+        if not gangGone(g.id) and stanceOf(loyalty(g.id, clubKey)) == 'ally' then
+            out[#out + 1] = { id = g.id, name = g.name, models = g.models }
+        end
+    end
+    return out
+end)
+
+-- ===========================================================================
+-- CLASHES (2026-12-06, user: "the messages only explain the aftermath, they don't tell when
+-- one club starts to attack another, or when a club is getting attacked they call for
+-- alliance help. And if I'm neutral or don't have a club I can go help anybody to gain
+-- favor"). A crew taking a block off another one is now a fight that's announced first.
+-- ===========================================================================
+local CL = C.Clash
+local clash = nil
+local clashSeq = 0
+
+-- crew `mine` is on `key`'s team: the same crew, or gang/club allies
+local function backs(mine, key)
+    if not mine or not key then return false end
+    if mine == key then return true end
+    if isGangKey(key) and not isGangKey(mine) then return stanceOf(loyalty(key:sub(6), mine)) == 'ally' end
+    if isGangKey(mine) and not isGangKey(key) then return stanceOf(loyalty(mine:sub(6), key)) == 'ally' end
+    return false
+end
+local function crewOfSrc(s) local x = xp(s) return x and crewOf(s, x.identifier) or nil end
+local function sideFor(s)
+    local mine = crewOfSrc(s)
+    if backs(mine, clash.def) then return 'def' end
+    if backs(mine, clash.att) then return 'att' end
+    return nil
+end
+local function tellPlayers()
+    for _, sid in ipairs(GetPlayers()) do
+        local s = tonumber(sid)
+        TriggerClientEvent('gmc_gangs:clash', s, {
+            id = clash.id, att = clash.att, def = clash.def, attName = ownerName(clash.att), defName = ownerName(clash.def),
+            at = { x = clash.at.x, y = clash.at.y }, where = clash.where, phase = clash.phase, mySide = sideFor(s),
+            left = math.max(0, (clash.phase == 'warn' and clash.startsAt or clash.endsAt) - os.time()) })
+    end
+end
+
+ClashFn = function(att, def, k, onWin)
+    if clash or not att or not def or att == def or isWiped(def) or isWiped(att) then return false end
+    local at = k and cellCentre(k) or BASES[def]
+    if not at then return false end
+    clashSeq = clashSeq + 1
+    local where = zoneLabelAt(at) or 'the street'
+    clash = { id = clashSeq, att = att, def = def, k = k, at = at, where = where, phase = 'warn', onWin = onWin, helpers = {},
+        startsAt = os.time() + CL.warn, endsAt = os.time() + CL.warn + CL.lasts }
+    local an, dn, mins = ownerName(att), ownerName(def), math.ceil(CL.warn / 60)
+    local line = ('Heads up: the %s are getting ready to roll on the %s in %s. It goes down in about %d minutes.'):format(an, dn, where, mins)
+    news(line)
+    for _, sid in ipairs(GetPlayers()) do
+        local s = tonumber(sid)
+        local side, mine = sideFor(s), crewOfSrc(s)
+        if side == 'def' then
+            notify(s, dn, mine == def and ('The %s are coming for us in %s in about %d minutes. Everybody get over there.'):format(an, where, mins)
+                or ('The %s are calling on their allies: the %s are about to hit them in %s (about %d minutes). Get there and back them up. It is on your map.'):format(dn, an, where, mins), 'error')
+        elseif side == 'att' then
+            notify(s, an, mine == att and ('We ride on the %s in %s in about %d minutes. Be there.'):format(dn, where, mins)
+                or ('Your allies the %s are rolling on the %s in %s in about %d minutes. They want you there. It is on your map.'):format(an, dn, where, mins), 'warning')
+        else
+            notify(s, 'Word on the street', line .. ' Nobody has a claim on you: help whichever side you want and they will remember it. It is on your map.', 'warning')
+        end
+    end
+    tellPlayers()
+    print(('[gmc_gangs] clash %d: %s on %s in %s (%s), starts in %ds'):format(clash.id, att, def, where, tostring(k), CL.warn))
+    return true
+end
+
+local function endClash()
+    local c = clash
+    local an, dn = ownerName(c.att), ownerName(c.def)
+    local helpAtt, helpDef = 0, 0
+    for _, h in pairs(c.helpers) do helpAtt = helpAtt + h.att helpDef = helpDef + h.def end
+    -- the wilder crew has the edge; every one you drop swings it
+    local pAtt = 0.4 + 0.3 * (violence(c.att) - violence(c.def)) + 0.08 * helpAtt - 0.08 * helpDef
+    pAtt = math.max(0.05, math.min(0.95, pAtt))
+    local attWon = math.random() < pAtt
+    if attWon then
+        if c.onWin then
+            pcall(c.onWin)
+        else
+            if c.k then claim(c.k, c.att, ('taken from the %s'):format(dn), true) end
+            local line = ('The %s won the fight in %s. The block is theirs now.'):format(an, c.where)
+            news(line) notifyAll(c.where, line, 'warning')
+        end
+    else
+        local line = ('The %s held %s. The %s backed off.'):format(dn, c.where, an)
+        news(line) notifyAll(c.where, line, 'inform')
+    end
+    -- the people who helped
+    for s, h in pairs(c.helpers) do
+        local x = xp(s)
+        local n = math.max(h.att, h.def)
+        if x and n > 0 then
+            local side = h.att >= h.def and 'att' or 'def'
+            local helped, hurt = side == 'att' and c.att or c.def, side == 'att' and c.def or c.att
+            local won = (side == 'att') == attWon
+            local gain = math.min(CL.favorMax, CL.favorPerKill * n + (won and CL.favorWin or 0))
+            local mine = crewOf(s, x.identifier)
+            for _, pair in ipairs({ { helped, gain }, { hurt, -gain } }) do
+                local key, amt = pair[1], pair[2]
+                if isGangKey(key) then
+                    addRep(x.identifier, key:sub(6), amt)
+                    if mine and not isGangKey(mine) then addLoyalty(key:sub(6), mine, math.ceil(amt / 2), ownerName(mine)) end
+                else
+                    pcall(function() exports.gmc_turf:AddStanding(x.identifier, key, amt) end)
+                end
+            end
+            notify(s, ownerName(helped), ('%s You dropped %d of the %s. The %s will remember that - and so will the %s.'):format(
+                won and 'You helped them win.' or 'They lost, but you showed up.', n, ownerName(hurt), ownerName(helped), ownerName(hurt)), won and 'success' or 'inform')
+            print(('[gmc_gangs] clash %d: %s helped %s (%d down), favor %d'):format(c.id, x.identifier, helped, n, gain))
+        end
+    end
+    print(('[gmc_gangs] clash %d over: %s (help att %d / def %d, chance %.2f)'):format(c.id, attWon and 'attackers won' or 'defenders held', helpAtt, helpDef, pAtt))
+    c.phase = 'over'
+    tellPlayers()
+    clash = nil
+    pushCells()
+    save()
+end
+
+CreateThread(function()
+    while true do
+        Wait(2000)
+        if clash then
+            local now = os.time()
+            if clash.phase == 'warn' and now >= clash.startsAt then
+                clash.phase = 'live'
+                notifyAll(clash.where, ("It's on: the %s and the %s are fighting in %s right now."):format(ownerName(clash.att), ownerName(clash.def), clash.where), 'error')
+                tellPlayers()
+            elseif clash.phase == 'live' and now >= clash.endsAt then
+                endClash()
+            end
+        end
+    end
+end)
+
+-- a player dropped one of the fighters: side = whose fighter it was
+RegisterNetEvent('gmc_gangs:clashKill', function(id, side)
+    local s = source
+    if not clash or clash.id ~= id or clash.phase ~= 'live' or (side ~= 'att' and side ~= 'def') then return end
+    local h = clash.helpers[s] or { att = 0, def = 0 }
+    clash.helpers[s] = h
+    local helping = side == 'att' and 'def' or 'att'
+    if h[helping] < CL.maxSpawn then h[helping] = h[helping] + 1 end
+end)
+
+-- a player who logs in during a clash hears about it too
+RegisterNetEvent('esx:playerLoaded', function(s) if clash then SetTimeout(5000, function() if clash then tellPlayers() end end) end end)
+
+-- console: gmcclash [attacker key] [defender key] - start one now (testing)
+RegisterCommand('gmcclash', function(src, a)
+    if src ~= 0 then return end
+    if clash then print('[gmc_gangs] a clash is already on: ' .. clash.id) return end
+    local att, def = a[1], a[2]
+    if not att or not def then
+        local keys = {}
+        for key in pairs(BASES) do if not isWiped(key) then keys[#keys + 1] = key end end
+        att = keys[math.random(#keys)]
+        repeat def = keys[math.random(#keys)] until def ~= att
+    end
+    local home, pick = homeCell(def), nil
+    for k, owner in pairs(G.cells or {}) do if owner == def and k ~= home then pick = k break end end
+    if not ClashFn(att, def, pick) then print('[gmc_gangs] could not start that clash') end
+end, true)
+
+-- (2026-12-06) gmc_prison: an inmate you put on to your set. nil = you don't claim one.
+exports('InmateRecruit', function(src, chance)
+    local x = xp(src)
+    local m = x and G and G.members[x.identifier]
+    if not m or gangGone(m.gang) then return nil end
+    if math.random(100) > chance then return false end
+    G.size[m.gang] = math.min(gangCap(m.gang) + 5, (G.size[m.gang] or 0) + 1)
+    addRep(x.identifier, m.gang, 2)
+    G.loyalTo = G.loyalTo or {} G.loyalTo[x.identifier] = (G.loyalTo[x.identifier] or 0) + 1
+    save()
+    return true, GANG[m.gang].name
+end)
+
+
+-- ===========================================================================
+-- RANKS, BOSSES AND MUTINY (2026-12-06, user: "Players should be able to climb the ranks in
+-- the gangs and become boss. And players can join the game and recruit members from inside
+-- the game to take over the gang mutiny style").
+--  * your rank in your set = your standing with them (Config.GangRanks)
+--  * no boss (he's dead): a Lieutenant or better can step up and run them
+--  * a Hitter or better can start a mutiny: turn soldiers in the hood one at a time, bring in
+--    recruits of your own (street / Bolingbroke - they're loyal to you), and get other players
+--    in the set to back you. Once half the gang is behind you, make your move: the boss has
+--    to go (kill him - your people fight with you), and you take over with the gang intact.
+--    If a player runs the set, a mutiny with enough behind it just takes it from them.
+--  * the boss: his name is the gang's boss everywhere, a daily cut of dirty money, and an
+--    absent boss (Bolingbroke) costs the set (gmc_prison)
+-- ===========================================================================
+local GR, MU = C.GangRanks, C.Mutiny
+local function rankOf(identifier, gid)
+    local r, idx = rep(identifier, gid), 1
+    for i, k in ipairs(GR) do if r >= k.rep then idx = i end end
+    return idx, GR[idx].title, r
+end
+local function supportOf(identifier, gid)
+    local mu = G.mutiny and G.mutiny[identifier]
+    if not mu or mu.gang ~= gid then return 0 end
+    local n = mu.turned + (G.loyalTo and G.loyalTo[identifier] or 0)
+    for _ in pairs(mu.backers or {}) do n = n + MU.playerBacker end
+    return n
+end
+local function needFor(gid) return math.max(3, math.ceil((G.size[gid] or 0) / 2)) end
+local function isBoss(identifier, gid) return G.pboss and G.pboss[gid] and G.pboss[gid].id == identifier end
+local function crown(src, x, gid, how)
+    local g = GANG[gid]
+    G.pboss = G.pboss or {}
+    local old = G.pboss[gid]
+    if old and old.id ~= x.identifier then
+        G.rep[old.id] = G.rep[old.id] or {} G.rep[old.id][gid] = math.min(rep(old.id, gid), 40)
+        local o = ESX.GetPlayerFromIdentifier(old.id)
+        if o then notify(o.source, g.name, ('Mutiny. %s took the %s from you. You\'re back on the corner.'):format(x.getName(), g.name), 'error') end
+    end
+    local name = x.getName()
+    G.pboss[gid] = { id = x.identifier, name = name }
+    G.bosses = G.bosses or {} G.bosses[gid] = name
+    g.boss = name
+    if G.leaderless then G.leaderless[gid] = nil end
+    if G.mutiny then
+        for id, mu in pairs(G.mutiny) do if mu.gang == gid then G.mutiny[id] = nil end end
+    end
+    G.rep[x.identifier] = G.rep[x.identifier] or {} G.rep[x.identifier][gid] = 100
+    local line = how == 'mutiny' and ('Mutiny in %s: %s took over the %s.'):format(g.hood, name, g.name)
+        or ('%s steps up to run the %s.'):format(name, g.name)
+    news(line) notifyAll(g.name, line, 'warning')
+    print(('[gmc_gangs] %s is now boss of %s (%s)'):format(name, gid, how))
+    save()
+    TriggerClientEvent('gmc_gangs:refresh', -1)
+end
+
+function BossView(identifier, gid)
+    if not gid then return nil end
+    local idx, title, r = rankOf(identifier, gid)
+    local mu = G.mutiny and G.mutiny[identifier]
+    local others = {}
+    for id, m in pairs(G.mutiny or {}) do
+        if id ~= identifier and m.gang == gid then
+            local who = ESX.GetPlayerFromIdentifier(id)
+            others[#others + 1] = { id = id, name = m.name or (who and who.getName()) or 'Somebody', backing = m.backers and m.backers[identifier] or false }
+        end
+    end
+    return { rank = title, rankIdx = idx, rep = r, isBoss = isBoss(identifier, gid), playerBoss = G.pboss and G.pboss[gid] and G.pboss[gid].name or nil,
+        canStepUp = leaderless(gid) and idx >= MU.stepUpRank, canMutiny = idx >= MU.minRank and not isBoss(identifier, gid),
+        mutiny = mu and mu.gang == gid and { support = supportOf(identifier, gid), need = needFor(gid), go = mu.go } or nil,
+        others = others, cut = G.bossCut and G.bossCut[identifier] or 0, nextRank = GR[idx + 1] and GR[idx + 1].title or nil, nextAt = GR[idx + 1] and GR[idx + 1].rep or nil }
+end
+
+function BossLeft(identifier, gid)
+    if isBoss(identifier, gid) then
+        G.pboss[gid] = nil
+        local g = GANG[gid]
+        G.leaderless = G.leaderless or {}
+        G.leaderless[gid] = { since = absMin(now()), old = g.boss }
+        g.boss = NOBODY
+        news(('%s walked away from the %s. Nobody runs them now.'):format(GetPlayerName(ESX.GetPlayerFromIdentifier(identifier) and ESX.GetPlayerFromIdentifier(identifier).source or 0) or 'The boss', g.name))
+    end
+    if G.mutiny then G.mutiny[identifier] = nil end
+end
+
+function BossDaily()
+    for gid, b in pairs(G.pboss or {}) do
+        if not gangGone(gid) then
+            local cut = (G.size[gid] or 0) * MU.bossCutPerMember
+            G.bossCut = G.bossCut or {}
+            G.bossCut[b.id] = (G.bossCut[b.id] or 0) + cut
+            local who = ESX.GetPlayerFromIdentifier(b.id)
+            if who then notify(who.source, GANG[gid].name, ('The set kicked up $%d today. Collect it on your phone (Clubs > Street gangs).'):format(cut), 'success') end
+        end
+    end
+end
+
+-- a mutiny that's ready: the boss goes down -> the killer takes over, nobody scatters
+function MutinyBossDown(src, x, gid)
+    local mu = G.mutiny and G.mutiny[x.identifier]
+    if not mu or mu.gang ~= gid or not mu.go then return false end
+    crown(src, x, gid, 'mutiny')
+    return true
+end
+
+local lastTurn = {}
+lib.callback.register('gmc_gangs:boss', function(src, action, arg)
+    local x = xp(src)
+    if not x then return false, 'Huh?' end
+    local m = G.members[x.identifier]
+    if not m or gangGone(m.gang) then return false, 'You\'re not in a gang.' end
+    local gid, g = m.gang, GANG[m.gang]
+    local idx = rankOf(x.identifier, gid)
+    G.mutiny = G.mutiny or {}
+    if action == 'stepup' then
+        if not leaderless(gid) then return false, ('The %s have a boss.'):format(g.name) end
+        if idx < MU.stepUpRank then return false, ('You need to be a %s to step up.'):format(GR[MU.stepUpRank].title) end
+        crown(src, x, gid, 'stepup')
+        return true, ('You run the %s now. %s is yours.'):format(g.name, g.hood)
+    elseif action == 'collect' then
+        local cut = G.bossCut and G.bossCut[x.identifier] or 0
+        if cut <= 0 then return false, 'Nothing to collect yet.' end
+        if #(GetEntityCoords(GetPlayerPed(src)) - g.center) > g.radius + 30.0 then return false, ('Your money\'s in %s. Go get it.'):format(g.hood) end
+        G.bossCut[x.identifier] = 0
+        exports.ox_inventory:AddItem(src, 'black_money', cut)
+        save()
+        return true, ('The set hands you $%d in dirty money.'):format(cut)
+    elseif action == 'start' then
+        if isBoss(x.identifier, gid) then return false, 'You already run them.' end
+        if idx < MU.minRank then return false, ('Nobody follows a %s. Get to %s first.'):format(GR[idx].title, GR[MU.minRank].title) end
+        G.mutiny[x.identifier] = G.mutiny[x.identifier] or { gang = gid, turned = 0, backers = {}, name = x.getName() }
+        save()
+        return true, ('Quietly now. Turn soldiers in %s, bring in recruits of your own, and get other players in the set to back you. You need %d behind you.'):format(g.hood, needFor(gid))
+    elseif action == 'turn' then
+        local mu = G.mutiny[x.identifier]
+        if not mu or mu.gang ~= gid then return false, 'You haven\'t started anything.' end
+        if #(GetEntityCoords(GetPlayerPed(src)) - g.center) > g.radius + 30.0 then return false, ('Do it in person, in %s.'):format(g.hood) end
+        if lastTurn[src] and os.time() - lastTurn[src] < MU.turnEvery then return false, 'Don\'t rush it. People talk.' end
+        lastTurn[src] = os.time()
+        if math.random() < MU.exposeChance then
+            G.mutiny[x.identifier] = nil
+            addRep(x.identifier, gid, -20)
+            save()
+            return false, ('Somebody ran his mouth. %s knows what you\'re up to - your people back off, and your standing drops.'):format(g.boss)
+        end
+        if math.random() < MU.turnChance + rep(x.identifier, gid) / 200 then
+            mu.turned = math.min((G.size[gid] or 0), mu.turned + 1)
+            save()
+            return true, ('One more is with you. %d of %d behind you.'):format(supportOf(x.identifier, gid), needFor(gid))
+        end
+        return true, '"I don\'t know, man. Let me think about it." Not this one.'
+    elseif action == 'back' then
+        local mu = G.mutiny[arg]
+        if not mu or mu.gang ~= gid or arg == x.identifier then return false, 'That\'s off.' end
+        mu.backers = mu.backers or {}
+        mu.backers[x.identifier] = true
+        save()
+        local lead = ESX.GetPlayerFromIdentifier(arg)
+        if lead then notify(lead.source, g.name, ('%s is with you.'):format(x.getName()), 'success') end
+        return true, ('You\'re with %s.'):format(mu.name or 'them')
+    elseif action == 'move' then
+        local mu = G.mutiny[x.identifier]
+        if not mu or mu.gang ~= gid then return false, 'You haven\'t started anything.' end
+        local have, need = supportOf(x.identifier, gid), needFor(gid)
+        if have < need then return false, ('Only %d of %d are behind you. Not yet.'):format(have, need) end
+        if G.pboss and G.pboss[gid] then crown(src, x, gid, 'mutiny') return true, ('It\'s done. The %s are yours.'):format(g.name) end
+        if leaderless(gid) then crown(src, x, gid, 'mutiny') return true, ('Nobody was running them. Now you do.'):format() end
+        mu.go = true
+        save()
+        TriggerClientEvent('gmc_gangs:mutinyGo', src, gid, mu.turned + (G.loyalTo and G.loyalTo[x.identifier] or 0))
+        return true, ('Your people are ready. Go to %s and put %s down - they\'ll fight with you.'):format(g.hood, g.boss), 'go'
+    elseif action == 'off' then
+        G.mutiny[x.identifier] = nil
+        save()
+        return true, 'You let it go. For now.'
+    end
+    return false, 'Huh?'
+end)
+
+-- for gmc_prison: the set you run, if any
+exports('BossOf', function(identifier)
+    for gid, b in pairs(G and G.pboss or {}) do if b.id == identifier then return { gid = gid, name = GANG[gid].name, members = G.size[gid] or 0 } end end
+end)
+exports('LoseSoldiers', function(gid, n)
+    if not G or not G.size[gid] then return 0 end
+    local before = G.size[gid]
+    G.size[gid] = math.max(3, before - n)
+    save()
+    return before - G.size[gid]
+end)

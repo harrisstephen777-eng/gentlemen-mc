@@ -1,6 +1,10 @@
 -- Cab service. Call from the phone (D-pad Up > Phone > Call a cab) or /cab.
-local KEY = GMC.KEY -- D-pad Right / E
+local KEY = GMC.KEY -- A / E
 local cab = nil     -- { veh, driver, blip, dest, label, cancelled }
+local skipAt, skipUsed = 0, 0
+RegisterCommand('+gmc_cabskip', function() skipAt = GetGameTimer() print('[gmc_taxi] skip button') end, false)
+RegisterCommand('-gmc_cabskip', function() end, false)
+RegisterKeyMapping('+gmc_cabskip', 'Skip the cab ride', 'PAD_DIGITALBUTTONANY', 'RDOWN_INDEX')
 
 local function onScreen(text)
     SetTextFont(4)
@@ -26,6 +30,17 @@ local function places()
     if GetResourceState('gmc_story') == 'started' then
         local ok, houses = pcall(function() return exports.gmc_story:Clubhouses() end)
         if ok and houses then for _, h in ipairs(houses) do list[#list + 1] = h end end
+    end
+    -- (2026-12-06, user: "I want to catch a cab to skid row") the shelter door once the camp has
+    -- been measured in game (gmc_skidrow); before that, the middle of the SKID zone (gmczones)
+    if GetResourceState('gmc_skidrow') == 'started' then
+        local sr = GlobalState.gmcSkidRow
+        if sr and sr.door then
+            list[#list + 1] = { label = 'Skid Row shelter (free bed)', coords = vector3(sr.door.x, sr.door.y, sr.door.z) }
+        else
+            local n = GMC.roadNode(vector3(367.0, -1020.0, 29.3))
+            if n then list[#list + 1] = { label = 'Skid Row (Mission Row)', coords = vector3(n.x, n.y, n.z) } end
+        end
     end
     for _, p in ipairs(Config.Places) do list[#list + 1] = p end
     return list
@@ -220,7 +235,12 @@ local function ride()
             stillSince = nil
         end
         onScreen('[G] Skip the ride')
-        if IsControlJustReleased(0, KEY) then
+        -- (2026-12-06) the user pressed A here and nothing happened: listen to the cab's own
+        -- binding and the plain A / Enter controls as well as Interact
+        local skip = IsControlJustReleased(0, KEY) or (skipAt > skipUsed and GetGameTimer() - skipAt < 500)
+            or IsDisabledControlJustPressed(0, 201) or IsDisabledControlJustPressed(0, 18)
+        if skip then skipUsed = skipAt end
+        if skip then
             print('[gmc_taxi] ride skipped')
             teleportCab(cab.dest)
             break
@@ -331,6 +351,39 @@ exports('Destinations', function()
     return out
 end)
 exports('CallCabTo', function(p) return callCabTo(p) end)
+-- (2026-12-06, user: "the presets can stay and I need an option to make my own waypoint"):
+-- the map opens, you drop a waypoint anywhere (A), close the map (B), and the cab is booked
+-- to that spot. Nothing is routed for you: the waypoint is the one you put down.
+local function pickOnMap()
+    if cab then GMC.notify('Downtown Cab Co.', 'Your cab is already coming.', 'error') return end
+    local before = IsWaypointActive() and GetBlipInfoIdCoord(GetFirstBlipInfoId(8)) or nil
+    Wait(300)
+    ActivateFrontendMenu(`FE_MENU_VERSION_MP_PAUSE`, false, -1)
+    local t = GetGameTimer()
+    while not IsPauseMenuActive() and GetGameTimer() - t < 3000 do Wait(0) end
+    GMC.notify('Downtown Cab Co.', 'Put your waypoint where you want to go (A on the map), then close the map (B).', 'inform', 10000)
+    while IsPauseMenuActive() do Wait(100) end
+    Wait(300)
+    if not IsWaypointActive() then
+        GMC.notify('Downtown Cab Co.', 'No waypoint on the map - no cab booked.', 'inform')
+        return
+    end
+    local w = GetBlipInfoIdCoord(GetFirstBlipInfoId(8))
+    local p = GetEntityCoords(PlayerPedId())
+    local d = #(vector2(w.x, w.y) - vector2(p.x, p.y))
+    if d < 60.0 then GMC.notify('Downtown Cab Co.', ("That's only %d m away - walk it."):format(math.floor(d)), 'inform') return end
+    if before and #(vector2(before.x, before.y) - vector2(w.x, w.y)) < 1.0 then
+        print('[gmc_taxi] map pick: kept the waypoint that was already set')
+    end
+    local spot = { label = 'your waypoint', coords = vector3(w.x, w.y, p.z) }
+    for _, q in ipairs(destinations()) do
+        if q.label == 'My map waypoint' then spot.fare = q.fare spot.coords = q.coords break end
+    end
+    if callCabTo(spot) then
+        GMC.notify('Downtown Cab Co.', ('Cab booked to your waypoint (%.1f km)%s.'):format(d / 1000, spot.fare and (', about $' .. spot.fare) or ''), 'success')
+    end
+end
+exports('PickOnMap', function() CreateThread(pickOnMap) end)
 RegisterCommand('cab', callCab, false)
 
 AddEventHandler('onResourceStop', function(res)

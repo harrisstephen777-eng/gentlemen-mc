@@ -44,7 +44,9 @@ local function nearGarage(src, xPlayer)
         if #(p - HOUSES[houseId].door) < 25.0 then return true end
     end
     local ch = clubhouseFor(xPlayer)
-    return ch ~= nil and #(p - ch) < 30.0
+    if ch ~= nil and #(p - ch) < 30.0 then return true end
+    local okP, d = pcall(function() return exports.gmc_places:OwnedDoorNear(xPlayer.identifier, p, 25.0) end)
+    return okP and d ~= nil
 end
 
 MySQL.ready(function()
@@ -292,7 +294,7 @@ lib.callback.register('gmc_property:buyHouse', function(src, houseId, fromPhone)
     if mine[houseId] then return false, 'You already own this place.' end
     local count = 0
     for _ in pairs(mine) do count = count + 1 end
-    if count >= Config.MaxHouses then return false, 'You already own a home. One is enough for now.' end
+    if count >= Config.MaxHouses then return false, 'You own every place you can right now.' end
     if xPlayer.getAccount('bank').money < h.price then return false, ('You need $%d in the bank.'):format(h.price) end
     xPlayer.removeAccountMoney('bank', h.price, 'Bought ' .. h.label)
     MySQL.insert.await('INSERT INTO gmc_houses (identifier, house_id) VALUES (?, ?)', { xPlayer.identifier, houseId })

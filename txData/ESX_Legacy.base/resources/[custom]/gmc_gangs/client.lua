@@ -162,8 +162,9 @@ local function fillHood(g)
     local acts = { 'WORLD_HUMAN_HANG_OUT_STREET', 'WORLD_HUMAN_SMOKING', 'WORLD_HUMAN_DRINKING', 'WORLD_HUMAN_STAND_MOBILE', 'WORLD_HUMAN_SMOKING_POT' }
     local spot = walkable(g.center, 8)
     local weak = st and st.leaderless or false
+    local playerRun = st and st.pboss ~= nil
     builtLeaderless[g.id] = weak
-    if spot and not weak then
+    if spot and not weak and not playerRun then
         h.boss = makeGangPed(g, spot, h)
         SetBlockingOfNonTemporaryEvents(h.boss, true)
         -- the boss can be killed now (2026-12-05): somebody steps up, and the gang wants you dead
@@ -736,6 +737,12 @@ end)
 
 -- ------------------------------------------------------------------ Bolingbroke lets people out every morning
 local excons = { day = nil, peds = {}, talked = {} }
+-- the prison on the map (user couldn't find it, 2026-12-06); ex-cons walk out the front gate 9 AM - noon
+CreateThread(function()
+    local b = AddBlipForCoord(C.Jail.gate.x, C.Jail.gate.y, C.Jail.gate.z)
+    SetBlipSprite(b, 60) SetBlipColour(b, 0) SetBlipScale(b, 0.9) SetBlipAsShortRange(b, true)
+    BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('Bolingbroke Penitentiary') EndTextCommandSetBlipName(b)
+end)
 
 releaseOpen = function()
     local rel, t = GlobalState.gmcRelease, GlobalState.gmcTime
@@ -899,7 +906,27 @@ exports('PhoneRows', function()
         rows[#rows + 1] = { label = ('! The %s want you in'):format(GANG[S.offer].name), id = 'offer', info = 'Select to answer.' }
     end
     if S.myGang then
-        rows[#rows + 1] = { label = ('Your set: %s'):format(GANG[S.myGang].name), id = 'leave', info = 'Select to leave the gang.' }
+        local b = S.boss or {}
+        local g = GANG[S.myGang]
+        rows[#rows + 1] = { label = ('Your set: %s - %s'):format(g.name, b.isBoss and 'BOSS' or (b.rank or 'member')), id = 'leave',
+            info = b.isBoss and "You run them. Select to walk away (they'll be leaderless)."
+                or (('Standing %d.%s Select to leave the gang.'):format(b.rep or 0, b.nextRank and (' %s at %d.'):format(b.nextRank, b.nextAt) or '')) }
+        if b.isBoss then
+            rows[#rows + 1] = { label = ('Your cut: $%d'):format(b.cut or 0), id = 'boss:collect', info = ('The set kicks up every day. Collect it in %s.'):format(g.hood) }
+        end
+        if b.canStepUp then
+            rows[#rows + 1] = { label = ('! Step up and run the %s'):format(g.name), id = 'boss:stepup', info = "Nobody runs them. You're senior enough to take it." }
+        end
+        if b.mutiny then
+            rows[#rows + 1] = { label = ('! Mutiny: %d of %d behind you'):format(b.mutiny.support, b.mutiny.need), id = 'boss:mutiny',
+                info = b.mutiny.go and ('Go put %s down in %s.'):format(g.boss, g.hood) or 'Turn soldiers in the hood, recruit your own people, get players to back you.' }
+        elseif b.canMutiny then
+            rows[#rows + 1] = { label = ('Take over the %s'):format(g.name), id = 'boss:mutiny', info = ('Start a mutiny against %s.'):format(b.playerBoss or g.boss) }
+        end
+        for _, o in ipairs(b.others or {}) do
+            rows[#rows + 1] = { label = ('%s is moving on the boss'):format(o.name), id = 'boss:back:' .. o.id,
+                info = o.backing and "You're backing them." or 'Select to back their move.' }
+        end
     end
     for _, f in ipairs(S.feuds or {}) do
         rows[#rows + 1] = { label = ('! Wanted dead by the %s'):format(f.name), id = 'place:' .. f.key,
@@ -954,6 +981,34 @@ exports('PhoneSelect', function(id)
     if pk then
         local f = feudFor(pk) or deadFor(pk)
         if f and f.at then SetNewWaypoint(f.at.x, f.at.y) say('Route set. Bring a lot of ammo.', 'warning', f.name) end
+        return
+    end
+    if id:sub(1, 5) == 'boss:' then
+        local what = id:sub(6)
+        local ok, msg
+        if what == 'mutiny' then
+            local b = S.boss or {}
+            if not b.mutiny then
+                local yes = GMC.choose('Start a mutiny?', { { label = "Yes. It's time.", value = true, description = 'If the boss hears about it, it costs you.' }, { label = 'No', value = false } })
+                if not yes then return end
+                ok, msg = lib.callback.await('gmc_gangs:boss', false, 'start')
+            else
+                local opts = {
+                    { label = 'Turn a soldier', value = 'turn', description = ('Talk to one of them in %s, quietly.'):format(GANG[S.myGang].hood) },
+                    { label = ('Make your move (%d of %d)'):format(b.mutiny.support, b.mutiny.need), value = 'move', description = 'Needs half the gang behind you.' },
+                    { label = 'Call it off', value = 'off' },
+                }
+                local v = GMC.choose('Mutiny', opts, 'Recruits you bring in yourself (street, Bolingbroke) are loyal to you. Other players can back you from their phones.')
+                if not v then return end
+                ok, msg = lib.callback.await('gmc_gangs:boss', false, v)
+            end
+        elseif what:sub(1, 5) == 'back:' then
+            ok, msg = lib.callback.await('gmc_gangs:boss', false, 'back', what:sub(6))
+        else
+            ok, msg = lib.callback.await('gmc_gangs:boss', false, what)
+        end
+        say(msg, ok and 'success' or 'error', GANG[S.myGang] and GANG[S.myGang].name or 'Gang')
+        refresh()
         return
     end
     if id == 'leave' then
@@ -1316,6 +1371,75 @@ end)
 -- and guns past you. Stop it - shoot the tires, take out the driver - and grab the load.
 -- ===========================================================================
 local van = nil
+-- (2026-12-06) The van runs with two bikes riding escort. Its crew and the escort fight
+-- back the moment you make a move on it: guns out, shooting at them, trying to get in,
+-- ramming it, or walking up on it when it's stopped. Take the van and it's yours to
+-- drive off with - lose whoever comes after you, then stop somewhere and unload it
+-- from the back into your stash. It never vanishes while you've got it.
+local VAN_BIKES = { `hexer`, `daemon`, `zombiea` }
+local VAN_RIDERS = { `g_m_y_lost_01`, `g_m_y_lost_02`, `g_m_y_lost_03` }
+
+local function vanGroup()
+    local _, g = AddRelationshipGroup('GMC_VAN')
+    return g
+end
+
+local function armPed(ped, key)
+    SetEntityAsMissionEntity(ped, true, true)
+    GiveWeaponToPed(ped, `WEAPON_PISTOL`, 120, false, true)
+    SetPedAccuracy(ped, 30)
+    SetPedArmour(ped, 30)
+    SetPedCombatAttributes(ped, 46, true) -- always fight
+    SetPedCombatAttributes(ped, 5, true)
+    SetPedFleeAttributes(ped, 0, false)
+    SetPedRelationshipGroupHash(ped, vanGroup())
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    if GMC.fighter then GMC.fighter(ped, 'club:' .. tostring(key), { weapon = `WEAPON_PISTOL` }) end
+end
+
+local function goHostile(v, why)
+    if v.hostile then return end
+    v.hostile = true
+    local g = vanGroup()
+    SetRelationshipBetweenGroups(5, g, `PLAYER`)
+    SetRelationshipBetweenGroups(5, `PLAYER`, g)
+    local me = PlayerPedId()
+    for _, ped in ipairs(v.peds) do
+        if DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) then
+            SetBlockingOfNonTemporaryEvents(ped, false)
+            ClearPedTasks(ped)
+            if IsPedInAnyVehicle(ped, false) then TaskLeaveAnyVehicle(ped, 0, 256) end
+            TaskCombatPed(ped, me, 0, 16)
+        end
+    end
+    say(why or ('The %s crew is fighting for their van!'):format(v.name), 'error', 'Street')
+end
+
+local function spawnRider(v, n, at, heading, escortOf)
+    local bm = VAN_BIKES[math.random(#VAN_BIKES)]
+    local rm = VAN_RIDERS[math.random(#VAN_RIDERS)]
+    if not (GMC.loadModel(bm) and GMC.loadModel(rm)) then return end
+    local bike = CreateVehicle(bm, at.x, at.y, at.z + 0.5, heading, true, false)
+    SetVehicleOnGroundProperly(bike)
+    SetEntityAsMissionEntity(bike, true, true)
+    local ped = CreatePedInsideVehicle(bike, 4, rm, -1, true, false)
+    armPed(ped, v.key)
+    SetModelAsNoLongerNeeded(bm) SetModelAsNoLongerNeeded(rm)
+    v.peds[#v.peds + 1] = ped
+    v.bikes[#v.bikes + 1] = bike
+    return ped, bike
+end
+
+local function vanCleanup(v)
+    RemoveBlip(v.blip)
+    for _, c in ipairs(v.peds) do if DoesEntityExist(c) then DeleteEntity(c) end end
+    for _, b in ipairs(v.bikes) do if DoesEntityExist(b) then DeleteEntity(b) end end
+    if DoesEntityExist(v.veh) then
+        if v.unloaded then SetEntityAsNoLongerNeeded(v.veh) -- an empty van: yours to keep or dump
+        elseif GetVehiclePedIsIn(PlayerPedId(), false) ~= v.veh then SetEntityAsMissionEntity(v.veh, true, true) DeleteVehicle(v.veh) end
+    end
+end
+
 RegisterNetEvent('gmc_gangs:deliveryVan', function(info)
     if van then return end
     local me = PlayerPedId()
@@ -1323,66 +1447,141 @@ RegisterNetEvent('gmc_gangs:deliveryVan', function(info)
     local from = GMC.randomRoadSpot(GetEntityCoords(me), 250.0, 600.0)
     local veh = GMC.spawnVehicleOnRoad(`burrito3`, from)
     if not veh then return end
-    local crew = {}
-    local model = `g_m_y_lost_02`
-    if not GMC.loadModel(model) then model = `a_m_m_salton_02` GMC.loadModel(model) end
+    local v = { veh = veh, peds = {}, bikes = {}, key = info.key, name = info.name, untilT = GetGameTimer() + 10 * 60000 }
+    local model = VAN_RIDERS[math.random(#VAN_RIDERS)]
+    GMC.loadModel(model)
     for seat = -1, 0 do
-        local ped = CreatePedInsideVehicle(veh, 4, model, seat, false, true)
-        SetEntityAsMissionEntity(ped, true, true)
-        GiveWeaponToPed(ped, `WEAPON_PISTOL`, 60, false, false)
-        SetPedAccuracy(ped, 25)
-        SetPedCombatAttributes(ped, 46, true)
-        if GMC.fighter then GMC.fighter(ped, 'club:' .. tostring(info.key), { weapon = `WEAPON_PISTOL` }) end
-        crew[#crew + 1] = ped
+        local ped = CreatePedInsideVehicle(veh, 4, model, seat, true, false)
+        armPed(ped, info.key)
+        v.peds[#v.peds + 1] = ped
     end
+    v.driver = v.peds[1]
     SetVehicleDoorsLocked(veh, 1)
-    TaskVehicleDriveWander(crew[1], veh, 16.0, 786603)
-    -- a big red flashing van icon on the map and the minimap, with a GPS route
+    TaskVehicleDriveWander(v.driver, veh, 15.0, 786603)
+    -- two bikes riding escort behind it
+    for n = 1, 2 do
+        local back = GetOffsetFromEntityInWorldCoords(veh, (n == 1) and -1.2 or 1.2, -8.0 * n, 0.0)
+        local rider, bike = spawnRider(v, n, back, GetEntityHeading(veh))
+        if rider then TaskVehicleEscort(rider, bike, veh, -1, 25.0, 786603, 6.0 + n * 4.0, 0, 20.0) end
+    end
+    -- a big red van icon on the map and the minimap, with a GPS route (the user asked for one, 2026-12-06)
     local blip = AddBlipForEntity(veh)
     SetBlipSprite(blip, 67) SetBlipColour(blip, 1) SetBlipScale(blip, 1.1)
     SetBlipAsShortRange(blip, false) SetBlipFlashes(blip, true) SetBlipPriority(blip, 12)
-    -- the user asked for a GPS route on street tips (2026-12-06): it follows the van as it drives
     SetBlipRoute(blip, true) SetBlipRouteColour(blip, 1)
     SetTimeout(10000, function() if DoesBlipExist(blip) then SetBlipFlashes(blip, false) end end)
-    local vp = GetEntityCoords(veh)
-    print(('[gmc_gangs] delivery van at %.0f %.0f, blip %s, %.0f m away'):format(vp.x, vp.y, tostring(DoesBlipExist(blip)), #(vp - GetEntityCoords(me))))
     BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName(('%s delivery van'):format(info.name)) EndTextCommandSetBlipName(blip)
-    van = { veh = veh, crew = crew, blip = blip, untilT = GetGameTimer() + 8 * 60000 }
-    say(('Word on the street: a %s delivery van is running product and guns through the area. Your GPS is set on it - follow the red route. Stop it and grab the load - if you dare.'):format(info.name), 'warning', 'Street')
+    v.blip = blip
+    van = v
+    local vp = GetEntityCoords(veh)
+    print(('[gmc_gangs] delivery van at %.0f %.0f, %.0f m away, %d crew'):format(vp.x, vp.y, #(vp - GetEntityCoords(me)), #v.peds))
+    say(('Word on the street: a %s delivery van is running product and guns through the area, two bikes riding with it. Your GPS is set on it. Take it if you dare - they\'ll fight for it.'):format(info.name), 'warning', 'Street')
+
     CreateThread(function()
-        local shown = false
-        while van and van.veh == veh do
-            local sleep = 300
+        local shown = nil
+        local farSince = nil
+        while van == v do
+            local sleep = 250
             local me2 = PlayerPedId()
             local p = GetEntityCoords(me2)
             local alive = DoesEntityExist(veh) and not IsEntityDead(veh)
-            local driverGone = not DoesEntityExist(crew[1]) or IsEntityDead(crew[1]) or not IsPedInVehicle(crew[1], veh, false)
-            local stopped = alive and GetEntitySpeed(veh) < 1.0
-            local behind = alive and GetOffsetFromEntityInWorldCoords(veh, 0.0, -3.2, 0.0)
-            local canGrab = alive and (driverGone or stopped) and not IsPedInAnyVehicle(me2, false) and #(p - behind) < 2.5
-            if canGrab then
+            local vpos = DoesEntityExist(veh) and GetEntityCoords(veh) or p
+            local dist = #(p - vpos)
+            local driving = alive and GetPedInVehicleSeat(veh, -1) == me2
+            -- they fight back when you make a move on it
+            if not v.hostile and dist < 30.0 then
                 sleep = 0
-                if not shown then GMC.prompt('[E] Grab the load out of the back') shown = true end
-                if IsControlJustReleased(0, C.ActionKey) then
-                    GMC.prompt(nil) shown = false
-                    SetVehicleDoorOpen(veh, 2, false, false) SetVehicleDoorOpen(veh, 3, false, false)
-                    if lib.progressBar({ duration = 5000, label = 'Grabbing the load...', canCancel = true, disable = { move = true, car = true } }) then
-                        local ok, what = lib.callback.await('gmc_gangs:robDelivery', false)
-                        if ok then say(('You got the load: %s. The %s will want blood for this.'):format(what, info.name), 'success', 'Street')
-                        else say('There\'s nothing left in it.', 'error', 'Street') end
-                        van.untilT = 0
+                local myVeh = GetVehiclePedIsIn(me2, false)
+                if (IsPlayerFreeAiming(PlayerId()) and dist < 25.0) or IsPedShooting(me2)
+                    or GetVehiclePedIsTryingToEnter(me2) == veh or driving
+                    or HasEntityBeenDamagedByEntity(veh, me2, true) or (myVeh ~= 0 and HasEntityBeenDamagedByEntity(veh, myVeh, true))
+                    or (not IsPedInAnyVehicle(me2, false) and GetEntitySpeed(veh) < 1.0 and dist < 7.0) then
+                    goHostile(v)
+                end
+                for _, ped in ipairs(v.peds) do
+                    if not v.hostile and DoesEntityExist(ped) and HasEntityBeenDamagedByEntity(ped, me2, true) then goHostile(v) end
+                end
+            end
+            -- you took it
+            if driving and not v.stolen then
+                v.stolen = true
+                SetBlipRoute(blip, false)
+                SetBlipColour(blip, 2)
+                BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName('The stolen van') EndTextCommandSetBlipName(blip)
+                lib.callback.await('gmc_gangs:vanTaken', false)
+                say(('You\'ve got the %s van and everything in it. Lose anybody following you, then stop somewhere, get out and unload it from the back (A) into your stash.'):format(v.name), 'success', 'Street')
+                -- they send people after it
+                SetTimeout(20000, function()
+                    if van ~= v or v.unloaded or not DoesEntityExist(veh) then return end
+                    local from2 = GMC.randomRoadSpot(GetEntityCoords(veh), 120.0, 200.0)
+                    for n = 1, 2 do
+                        local rider, bike = spawnRider(v, n, from2 + vector3(n * 2.0, 0.0, 0.0), 0.0)
+                        if rider then
+                            SetBlockingOfNonTemporaryEvents(rider, false)
+                            TaskVehicleChase(rider, PlayerPedId())
+                            SetRelationshipBetweenGroups(5, vanGroup(), `PLAYER`)
+                        end
+                    end
+                    say(('The %s found out. Two bikes are coming for their van.'):format(v.name), 'error', 'Street')
+                end)
+            end
+            -- unloading: van stopped, you on foot at the back, nobody from their crew close
+            local promptText = nil
+            if alive and not v.unloaded and not IsPedInAnyVehicle(me2, false) and GetEntitySpeed(veh) < 1.0 then
+                local behind = GetOffsetFromEntityInWorldCoords(veh, 0.0, -3.2, 0.0)
+                if #(p - behind) < 2.5 then
+                    sleep = 0
+                    local threat = false
+                    for _, ped in ipairs(v.peds) do
+                        if DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) and not (GMC.isDown and GMC.isDown(ped))
+                            and #(GetEntityCoords(ped) - p) < 50.0 then threat = true end
+                    end
+                    promptText = threat and 'Their crew is still here - deal with them first' or '[E] Unload the van into your stash'
+                    if not threat and IsControlJustReleased(0, C.ActionKey) then
+                        GMC.prompt(nil) shown = nil
+                        SetVehicleDoorOpen(veh, 2, false, false) SetVehicleDoorOpen(veh, 3, false, false)
+                        if lib.progressBar({ duration = 8000, label = 'Unloading the van...', canCancel = true, disable = { move = true, car = true } }) then
+                            local ok, what = lib.callback.await('gmc_gangs:robDelivery', false)
+                            if ok then say(('It\'s all in your stash: %s. The %s will want blood for this.'):format(what, v.name), 'success', 'Street')
+                            else say('There\'s nothing left in it.', 'error', 'Street') end
+                            v.unloaded = true
+                            SetVehicleDoorShut(veh, 2, false) SetVehicleDoorShut(veh, 3, false)
+                            break
+                        end
                     end
                 end
-            elseif shown then GMC.prompt(nil) shown = false end
-            if GetGameTimer() > van.untilT then break end
+            end
+            if promptText then
+                if shown ~= promptText then GMC.prompt(promptText) shown = promptText end
+            elseif shown then GMC.prompt(nil) shown = nil end
+            -- when to let it go
+            if not alive then
+                if GetGameTimer() > v.untilT or dist > 250.0 then break end
+            elseif v.stolen then
+                -- yours until you unload it; if you walk away from it for 3 minutes it's gone
+                if dist > 300.0 and not driving then farSince = farSince or GetGameTimer() else farSince = nil end
+                if farSince and GetGameTimer() - farSince > 180000 then say('You left the van too long. Somebody else got it.', 'error', 'Street') break end
+            elseif GetGameTimer() > v.untilT and dist > 150.0 then
+                break
+            end
             Wait(sleep)
         end
         if shown then GMC.prompt(nil) end
-        RemoveBlip(blip)
-        SetTimeout(30000, function()
-            for _, c in ipairs(crew) do if DoesEntityExist(c) then DeleteEntity(c) end end
-            if DoesEntityExist(veh) then SetEntityAsMissionEntity(veh, true, true) DeleteVehicle(veh) end
+        -- the crew and bikes go once you're away from them; an unloaded van is yours
+        local vv = v
+        CreateThread(function()
+            local t = GetGameTimer()
+            while GetGameTimer() - t < 120000 do
+                local near = false
+                for _, ped in ipairs(vv.peds) do
+                    if DoesEntityExist(ped) and #(GetEntityCoords(ped) - GetEntityCoords(PlayerPedId())) < 120.0 then near = true end
+                end
+                if not near then break end
+                Wait(2000)
+            end
+            vanCleanup(vv)
         end)
+        RemoveBlip(blip)
         van = nil
     end)
 end)
@@ -1390,8 +1589,249 @@ end)
 AddEventHandler('onResourceStop', function(r)
     if r ~= GetCurrentResourceName() then return end
     for _, d in pairs(dealers) do if d and DoesEntityExist(d.ped) then DeleteEntity(d.ped) end end
-    if van then
-        for _, c in ipairs(van.crew) do if DoesEntityExist(c) then DeleteEntity(c) end end
-        if DoesEntityExist(van.veh) then DeleteVehicle(van.veh) end
+    if van then vanCleanup(van) end
+end)
+
+
+-- ------------------------------------------------------------------ RECOGNIZED ON THE STREET (2026-12-06, user rule)
+-- A gang or club with a beef against you (marked / feud) can recognize you on the street.
+-- In your cut, they think twice - a whole club stands behind you. Without it, they
+-- come at you a lot more often.
+local function wearingCut()
+    local d = GetPedDrawableVariation(PlayerPedId(), 11)
+    return d >= 157 and d <= 161
+end
+CreateThread(function()
+    local lastCut, nextSpot = nil, 0
+    while true do
+        Wait(3000)
+        local cut = wearingCut()
+        if cut ~= lastCut then lastCut = cut LocalPlayer.state:set('gmcCut', cut, true) end
+        local me = PlayerPedId()
+        if S and S.feuds and #S.feuds > 0 and GetGameTimer() > nextSpot and not IsEntityDead(me) and not IsPedInAnyVehicle(me, false) then
+            local p = GetEntityCoords(me)
+            local byKey, modelKey = {}, {}
+            for _, f in ipairs(S.feuds) do
+                if (f.left or 0) > 0 then
+                    byKey[f.key] = f
+                    if f.gang and GANG[f.gang] then for _, m in ipairs(GANG[f.gang].models or {}) do modelKey[m] = f.key end end
+                end
+            end
+            local spotted = {}
+            for _, ped in ipairs(GetGamePool('CPed')) do
+                if ped ~= me and not IsPedAPlayer(ped) and not IsPedDeadOrDying(ped, true) and not IsPedInAnyVehicle(ped, false)
+                    and #(GetEntityCoords(ped) - p) < 22.0 then
+                    local key = (tagged[ped] and tagged[ped].key) or modelKey[GetEntityModel(ped)]
+                    if key and byKey[key] then
+                        spotted[key] = spotted[key] or {}
+                        spotted[key][#spotted[key] + 1] = ped
+                    end
+                end
+            end
+            for key, peds in pairs(spotted) do
+                local seen = false
+                for _, ped in ipairs(peds) do if HasEntityClearLosToEntity(ped, me, 17) then seen = true break end end
+                if seen and math.random() < (cut and 0.06 or 0.18) then
+                    nextSpot = GetGameTimer() + 180000
+                    local f = byKey[key]
+                    for _, ped in ipairs(peds) do
+                        if not tagged[ped] then tagged[ped] = { key = key, role = 'member' } end
+                    end
+                    say(cut and ('The %s recognized you. Your colors did not scare them off this time.'):format(f.name)
+                        or ('The %s recognized you - out here without your cut, no club behind you. They are coming.'):format(f.name), 'error')
+                    print(('[gmc_gangs] recognized by %s (%d of them), cut %s'):format(key, #peds, tostring(cut)))
+                    hostile(peds, f.violence, key, f.name)
+                    break
+                end
+            end
+        end
     end
+end)
+
+-- ===========================================================================
+-- CLASHES (2026-12-06): one crew rolling on another, announced first (see server.lua).
+-- On the map while it's coming; when it kicks off and you're close, both crews are
+-- really there fighting. Your crew's side and its allies' side treat you as one of
+-- theirs; if you have no side, the first side you shoot at decides it.
+-- ===========================================================================
+local CLC = C.Clash
+local clash = nil          -- the server's view + { blips, scene }
+local _, RELA = AddRelationshipGroup('GMC_CLASH_ATT')
+local _, RELD = AddRelationshipGroup('GMC_CLASH_DEF')
+
+local function clashSide(side)
+    SetRelationshipBetweenGroups(5, RELA, RELD) SetRelationshipBetweenGroups(5, RELD, RELA)
+    SetRelationshipBetweenGroups(0, RELA, RELA) SetRelationshipBetweenGroups(0, RELD, RELD)
+    local a = side == 'att' and 1 or (side == 'def' and 5 or 3)
+    local d = side == 'def' and 1 or (side == 'att' and 5 or 3)
+    SetRelationshipBetweenGroups(a, RELA, `PLAYER`) SetRelationshipBetweenGroups(a, `PLAYER`, RELA)
+    SetRelationshipBetweenGroups(d, RELD, `PLAYER`) SetRelationshipBetweenGroups(d, `PLAYER`, RELD)
+end
+
+local function clearClashBlips()
+    if clash and clash.blips then for _, b in ipairs(clash.blips) do if DoesBlipExist(b) then RemoveBlip(b) end end clash.blips = nil end
+end
+
+local function clearScene(walkAway)
+    if not (clash and clash.scene) then return end
+    for _, side in ipairs({ 'att', 'def' }) do
+        for _, ped in ipairs(clash.scene[side].peds) do
+            if DoesEntityExist(ped) then
+                if walkAway and not IsPedDeadOrDying(ped, true) then
+                    ClearPedTasks(ped) TaskWanderStandard(ped, 10.0, 10) SetPedAsNoLongerNeeded(ped)
+                elseif not walkAway then
+                    DeleteEntity(ped)
+                else
+                    SetPedAsNoLongerNeeded(ped) -- the bodies stay (the city ambulance comes for them)
+                end
+            end
+        end
+    end
+    clash.scene = nil
+end
+
+local function clashBlips()
+    clearClashBlips()
+    local r = AddBlipForRadius(clash.at.x, clash.at.y, 0.0, 90.0)
+    SetBlipColour(r, clash.phase == 'live' and 1 or 47) SetBlipAlpha(r, 120)
+    local b = AddBlipForCoord(clash.at.x, clash.at.y, 0.0)
+    SetBlipSprite(b, 84) SetBlipColour(b, 1) SetBlipScale(b, 1.0) SetBlipAsShortRange(b, false)
+    if clash.phase == 'live' then SetBlipFlashes(b, true) end
+    BeginTextCommandSetBlipName('STRING')
+    AddTextComponentSubstringPlayerName(('%s: %s vs %s'):format(clash.phase == 'live' and 'FIGHT' or 'Coming', clash.attName, clash.defName))
+    EndTextCommandSetBlipName(b)
+    clash.blips = { r, b }
+end
+
+RegisterNetEvent('gmc_gangs:clash', function(v)
+    if v.phase == 'over' then
+        if clash and clash.id == v.id then clearClashBlips() clearScene(true) clash = nil end
+        return
+    end
+    if clash and clash.id ~= v.id then clearClashBlips() clearScene(false) clash = nil end
+    local keep = clash
+    clash = v
+    if keep then
+        clash.scene = keep.scene
+        clash.picked = keep.picked
+        clash.mySide = keep.picked or v.mySide
+    end
+    clashSide(clash.mySide)
+    clashBlips()
+end)
+
+local GUNS = { `WEAPON_PISTOL`, `WEAPON_MICROSMG`, `WEAPON_PISTOL`, `WEAPON_SAWNOFFSHOTGUN` }
+local function clashFighter(side, spot)
+    local key = side == 'att' and clash.att or clash.def
+    local p = walkable(spot, 8)
+    if not p then return end
+    local ped = biker(p, math.random(0, 359) + 0.0, key)
+    if not ped then return end
+    SetPedRelationshipGroupHash(ped, side == 'att' and RELA or RELD)
+    GiveWeaponToPed(ped, GUNS[math.random(#GUNS)], 250, false, true)
+    SetPedArmour(ped, 25)
+    SetPedCombatAttributes(ped, 5, true)   -- fight armed people even when they could run
+    SetPedCombatMovement(ped, 2)           -- advance
+    SetPedCombatRange(ped, 1)
+    TaskCombatHatedTargetsAroundPed(ped, 120.0, 0)
+    local s = clash.scene[side]
+    s.peds[#s.peds + 1] = ped
+    s.spawned = s.spawned + 1
+end
+
+local function buildScene(me)
+    local ang = math.rad(math.random(0, 359))
+    local z = GMC.groundZ(clash.at.x, clash.at.y, me.z + 60.0)
+    local c = vector3(clash.at.x, clash.at.y, z)
+    clash.scene = {
+        att = { peds = {}, spawned = 0, spot = vector3(c.x + math.cos(ang) * 22.0, c.y + math.sin(ang) * 22.0, z) },
+        def = { peds = {}, spawned = 0, spot = vector3(c.x - math.cos(ang) * 22.0, c.y - math.sin(ang) * 22.0, z) },
+        counted = {},
+    }
+    for _, side in ipairs({ 'att', 'def' }) do
+        local sp = clash.scene[side].spot
+        clash.scene[side].spot = vector3(sp.x, sp.y, GMC.groundZ(sp.x, sp.y, me.z + 60.0))
+        for _ = 1, CLC.perSide do clashFighter(side, clash.scene[side].spot) end
+    end
+    print(('[gmc_gangs] clash %d on screen: %d vs %d fighters'):format(clash.id, #clash.scene.att.peds, #clash.scene.def.peds))
+end
+
+CreateThread(function()
+    while true do
+        Wait(500)
+        if clash and clash.phase == 'live' then
+            local me = PlayerPedId()
+            local pos = GetEntityCoords(me)
+            local d = #(vector2(pos.x, pos.y) - vector2(clash.at.x, clash.at.y))
+            if not clash.scene and d < CLC.range then
+                buildScene(pos)
+            elseif clash.scene and d > CLC.range + 150.0 then
+                clearScene(false)
+            end
+            local sc = clash.scene
+            if sc then
+                for _, side in ipairs({ 'att', 'def' }) do
+                    local alive = 0
+                    for _, ped in ipairs(sc[side].peds) do
+                        if DoesEntityExist(ped) then
+                            if IsPedDeadOrDying(ped, true) then
+                                if not sc.counted[ped] then
+                                    sc.counted[ped] = true
+                                    if GetPedSourceOfDeath(ped) == me then TriggerServerEvent('gmc_gangs:clashKill', clash.id, side) end
+                                end
+                            else
+                                alive = alive + 1
+                                -- no side yet: whoever you shoot at becomes your enemy
+                                if not clash.mySide and HasEntityBeenDamagedByEntity(ped, me, true) then
+                                    clash.picked = side == 'att' and 'def' or 'att'
+                                    clash.mySide = clash.picked
+                                    clashSide(clash.mySide)
+                                    GMC.notify('Clash', ('You picked a side: you are with the %s now.'):format(clash.mySide == 'att' and clash.attName or clash.defName), 'warning', 7000)
+                                end
+                                if not IsPedInCombat(ped, 0) then TaskCombatHatedTargetsAroundPed(ped, 120.0, 0) end
+                            end
+                        end
+                    end
+                    -- reinforcements keep coming while the fight is on
+                    if alive < math.ceil(CLC.perSide / 2) and sc[side].spawned < CLC.maxSpawn then clashFighter(side, sc[side].spot) end
+                end
+            end
+        end
+    end
+end)
+
+AddEventHandler('onResourceStop', function(r)
+    if r == GetCurrentResourceName() and clash then clearClashBlips() clearScene(false) end
+end)
+
+
+-- (2026-12-06) mutiny: your people turn on the boss with you
+RegisterNetEvent('gmc_gangs:mutinyGo', function(gid, turned)
+    local g = GANG[gid]
+    local h = hoods[gid]
+    say(('Your people are ready. Get to %s and put %s down.'):format(g.hood, g.boss), 'warning', g.name)
+    CreateThread(function()
+        local t = GetGameTimer()
+        while GetGameTimer() - t < 1800000 do
+            h = hoods[gid]
+            if h and h.boss and DoesEntityExist(h.boss) and #(GetEntityCoords(PlayerPedId()) - GetEntityCoords(h.boss)) < 60.0 then break end
+            Wait(2000)
+        end
+        if not h or not h.boss or not DoesEntityExist(h.boss) then return end
+        local _, bossGrp = AddRelationshipGroup('GMC_MUTINY_BOSS')
+        SetRelationshipBetweenGroups(5, bossGrp, `PLAYER`) SetRelationshipBetweenGroups(5, `PLAYER`, bossGrp)
+        SetRelationshipBetweenGroups(5, bossGrp, h.group) SetRelationshipBetweenGroups(5, h.group, bossGrp)
+        SetPedRelationshipGroupHash(h.boss, bossGrp)
+        SetBlockingOfNonTemporaryEvents(h.boss, false)
+        TaskCombatPed(h.boss, PlayerPedId(), 0, 16)
+        local n = 0
+        for _, p in ipairs(h.peds) do
+            if p ~= h.boss and DoesEntityExist(p) and not IsPedDeadOrDying(p, true) and n < math.max(2, turned) then
+                n = n + 1
+                SetBlockingOfNonTemporaryEvents(p, false)
+                TaskCombatPed(p, h.boss, 0, 16)
+            end
+        end
+        say(('%d of them pull on %s with you. Finish it.'):format(n, g.boss), 'warning', g.name)
+    end)
 end)

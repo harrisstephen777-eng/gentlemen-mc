@@ -180,3 +180,5 @@ end)
 AddEventHandler('playerDropped', function()
     shifts[source] = nil
 end)
+
+RegisterCommand('gmcems', function(src) if src == 0 then TriggerClientEvent('gmc_jobs:emsDiag', -1) end end, true)

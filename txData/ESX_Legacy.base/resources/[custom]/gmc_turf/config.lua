@@ -1,5 +1,5 @@
 Config = {}
-Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+Config.ActionKey = 51 -- E on keyboard, A on controller
 
 -- The club that runs the city when the server starts (original to this server).
 -- Whoever holds the compound is the dominant club: every drug and every
@@ -47,6 +47,7 @@ Config.Product = {
     { id = 'weed',   label = 'Weed',   unit = 'bag',  buy = 40,   street = { 80, 140 },    mc = 110 },
     { id = 'meth',   label = 'Meth',   unit = 'bag',  buy = 100,  street = { 180, 300 },   mc = 240 },
     { id = 'coke',   label = 'Coke',   unit = 'bag',  buy = 150,  street = { 260, 420 },   mc = 330 },
+    { id = 'pills',  label = 'Pills',  unit = 'bottle', buy = 80, street = { 150, 240 },   mc = 190 }, -- (2026-12-06) painkillers off the books
     { id = 'pistol', label = 'Pistol', unit = 'gun',  buy = 1500, street = { 2400, 3400 }, mc = 2900 },
     { id = 'smg',    label = 'SMG',    unit = 'gun',  buy = 4000, street = { 6000, 8000 }, mc = 7200 },
 }

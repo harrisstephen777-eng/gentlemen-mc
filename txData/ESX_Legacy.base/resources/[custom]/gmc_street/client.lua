@@ -2,6 +2,21 @@
 
 -- ------------------------------------------------------------------ getaways
 -- You had the cops on you and the wanted level ran out while you were alive and free.
+-- (2026-12-06, user: "the game says I lost the cops but they killed me"): dying clears the stars,
+-- and the medics revive you to carry you, so "alive 6 s later" wasn't proof. A chase that ended
+-- with you dead (or with the ambulance on its way) is never a getaway.
+local diedAt = 0
+CreateThread(function()
+    while true do
+        Wait(250)
+        if IsEntityDead(PlayerPedId()) or IsPedFatallyInjured(PlayerPedId()) then diedAt = GetGameTimer() end
+    end
+end)
+local function emsBusy()
+    if GetResourceState('gmc_jobs') ~= 'started' then return false end
+    local ok, st = pcall(function() return exports.gmc_jobs:PlayerEms() end)
+    return ok and st ~= nil and st ~= 'failed'
+end
 CreateThread(function()
     local peak = 0
     while true do
@@ -12,10 +27,13 @@ CreateThread(function()
         elseif peak > 0 then
             local had = peak
             peak = 0
+            local endedAt = GetGameTimer()
             Wait(6000) -- an arrest or a death clears the stars too: give jail / the hospital a moment
             local ped = PlayerPedId()
             local okJ, jailed = pcall(function() return exports.gmc_law:InJail() end)
-            if not IsEntityDead(ped) and not (okJ and jailed) and GetPlayerWantedLevel(PlayerId()) == 0 then
+            local died = diedAt > endedAt - 3000 or emsBusy()
+            if died then print('[gmc_street] chase ended with you down - not a getaway') end
+            if not died and not IsEntityDead(ped) and not (okJ and jailed) and GetPlayerWantedLevel(PlayerId()) == 0 then
                 TriggerServerEvent('gmc_street:getaway', had)
             end
         end
@@ -86,10 +104,14 @@ local function bubble(ped, text, ms)
     CreateThread(function()
         while GetGameTimer() < untilAt and DoesEntityExist(ped) do
             local c = GetEntityCoords(ped)
-            SetDrawOrigin(c.x, c.y, c.z + 1.15, 0)
-            SetTextScale(0.0, 0.52) SetTextFont(4) SetTextCentre(true) SetTextOutline()
-            BeginTextCommandDisplayText('STRING') AddTextComponentSubstringPlayerName(text) EndTextCommandDisplayText(0.0, 0.0)
-            ClearDrawOrigin()
+            local me = PlayerPedId()
+            -- only when you could actually hear them: same room, close (2026-12-06)
+            if GetInteriorFromEntity(ped) == GetInteriorFromEntity(me) and #(c - GetEntityCoords(me)) < 20.0 then
+                SetDrawOrigin(c.x, c.y, c.z + 1.15, 0)
+                SetTextScale(0.0, 0.52) SetTextFont(4) SetTextCentre(true) SetTextOutline()
+                BeginTextCommandDisplayText('STRING') AddTextComponentSubstringPlayerName(text) EndTextCommandDisplayText(0.0, 0.0)
+                ClearDrawOrigin()
+            end
             Wait(0)
         end
     end)

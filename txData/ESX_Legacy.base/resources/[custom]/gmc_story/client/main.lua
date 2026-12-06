@@ -873,6 +873,12 @@ local function spawnLeader(i, party, mode)
     local models = { c.bike }
     if mode ~= 'inside' then
         for _, m in ipairs(party and A.partyBikes or { A.partyBikes[1] }) do models[#models + 1] = m end
+        -- party night: the guest clubs rode in too - their bikes are out front (2026-12-06)
+        if party and PartyGuests then
+            for _, _ in ipairs(PartyGuests(i)) do
+                for _ = 1, 2 do if #models < 11 then models[#models + 1] = A.partyBikes[math.random(#A.partyBikes)] end end
+            end
+        end
         local pdNow = GmcTime.PartyDay(now())
         if mode == 'open' and party and pdNow and GmcTime.HolidayOn(pdNow) then
             for _, m in ipairs({ `daemon`, `zombiea`, `wolfsbane` }) do models[#models + 1] = m end
@@ -964,6 +970,8 @@ local function spawnLeader(i, party, mode)
         -- their women, and every club that's coming (allies; everybody at a neutral club's)
         if party and PartyLife then PartyLife(i, ped, mode, z, extras, holiday) end
     end
+    -- gangs that ride with the host: their cars at the curb out front (2026-12-06)
+    if party and mode ~= 'inside' and PartyGangCars then PartyGangCars(i, extras) end
 
     local wrenchOn = {} -- bikes somebody is working on
     -- the garage clubhouse: bikes up on the shop floor
@@ -1044,7 +1052,7 @@ CreateThread(function()
     end
 end)
 
--- Clubhouse doors: walk in (D-pad Right / E) and you're inside that club's clubhouse.
+-- Clubhouse doors: walk in (A / E) and you're inside that club's clubhouse.
 local function goTo(v, heading)
     local ped = PlayerPedId()
     DoScreenFadeOut(400)
@@ -1626,9 +1634,36 @@ function PartyLife(i, leaderPed, mode, z, extras, holiday)
                 if e then table.insert(PartyPeds[i][ci], e) end
             end
         end
-        if #guests > 0 then
+        -- your own club, on a mandatory: every member is here (2026-12-06)
+        local okM, mine, myName = pcall(function() return exports.gmc_myclub:MandatoryFor(CLUBS[i].id, GmcTime.PartyDay(now())) end)
+        if okM and mine then
+            for n, m in ipairs(mine) do
+                k = k + 1
+                local spot = crowdSpot(leaderPed, k * 37.0 + math.random(-12, 12), inside and (2.5 + n % 3) or (4.0 + n % 4), z)
+                if spot and m.model then
+                    local e = spawnPed(i, m.model, spot.x, spot.y, spot.z, math.random(0, 359) + 0.0, acts[(k % #acts) + 1])
+                    if e then extras[#extras + 1] = e end
+                end
+            end
+            say(myName or 'Your club', ('Mandatory: all %d of your members are here.'):format(#mine), 'success')
+        end
+        -- gangs that ride with the host come too, in their own colors (2026-12-06)
+        local gangs = PartyGangs(i)
+        for _, g in ipairs(gangs) do
+            for n = 1, 2 do
+                k = k + 1
+                local spot = crowdSpot(leaderPed, k * 37.0 + math.random(-12, 12), inside and (3.0 + n % 2) or (5.0 + n % 3), z)
+                local m = g.models and g.models[math.random(#g.models)]
+                if spot and m then
+                    local e = spawnPed(i, m, spot.x, spot.y, spot.z, math.random(0, 359) + 0.0, acts[(k % #acts) + 1])
+                    if e then extras[#extras + 1] = e end
+                end
+            end
+        end
+        if #guests > 0 or #gangs > 0 then
             local names = {}
             for _, ci in ipairs(guests) do names[#names + 1] = clubLabel(ci) end
+            for _, g in ipairs(gangs) do names[#names + 1] = g.name end
             say(CLUBS[i].club, ('Party night. In the house tonight: %s.'):format(table.concat(names, ', ')), 'inform')
         end
     end
@@ -1833,3 +1868,64 @@ StoryAPI = {
     insideClub = function() return insideClub end, setInside = setInside,
     refreshState = function() refreshState() return state end,
 }
+
+
+-- (2026-12-06) gangs riding with a party's host: who they are, and their cars at the curb
+function PartyGangs(i)
+    local c = CLUBS[i]
+    return (c and sides.gangs and sides.gangs[c.id]) or {}
+end
+local GANG_CARS = { `buccaneer2`, `faction`, `chino`, `manana`, `emperor2`, `primo2`, `voodoo`, `baller` }
+function PartyGangCars(i, extras)
+    local c = CLUBS[i]
+    local gangs = PartyGangs(i)
+    if #gangs == 0 then return end
+    local base, h = GMC.curbSpot(c.coords.xyz)
+    local r = math.rad(h + 90.0) -- along the road
+    local dx, dy = math.cos(r), math.sin(r)
+    local placed, n = 0, 0
+    local want = math.min(5, #gangs * 2)
+    for k = 1, 14 do
+        if placed >= want then break end
+        local d = (k % 2 == 1 and 1 or -1) * (6.0 + 6.0 * ((k - 1) // 2))
+        local spot, sh = GMC.curbSpot(vector3(base.x + dx * d, base.y + dy * d, base.z))
+        if spot and #(spot - c.coords.xyz) < 45.0 and not IsAnyVehicleNearPoint(spot.x, spot.y, spot.z, 3.0) then
+            n = n + 1
+            local m = GANG_CARS[(n + i) % #GANG_CARS + 1]
+            if loadModel(m, 8000) then
+                local v = CreateVehicle(m, spot.x, spot.y, spot.z + 0.5, sh, false, false)
+                SetModelAsNoLongerNeeded(m)
+                SetVehicleOnGroundProperly(v)
+                SetVehicleDoorsLocked(v, 2)
+                SetVehicleEngineOn(v, false, true, false)
+                extras[#extras + 1] = v
+                placed = placed + 1
+            end
+        end
+    end
+    print(('[gmc_story] party %s: %d gang cars at the curb'):format(c.id, placed))
+end
+
+
+-- for /myclub "Call a mandatory": the party going on now, and the next party evening (2026-12-06)
+exports('PartyClubs', function()
+    local t = now()
+    if not t or not t.abs then return {} end
+    local out = {}
+    local cur = GmcTime.PartyDay(t)                      -- a party evening in progress (or nil in the daytime)
+    local nextDay = t.hour >= GmcTime.PartyStart and t.abs + 1 or t.abs  -- the next evening that hasn't started
+    local days = {}
+    if cur then days[#days + 1] = cur end
+    if nextDay ~= cur then days[#days + 1] = nextDay end
+    for _, d in ipairs(days) do
+        local tt = { abs = d, hour = 22, minute = 0, day = d % 7 }
+        local when = d == cur and 'NOW' or (d == t.abs and 'tonight' or 'tomorrow night')
+        for _, c in ipairs(CLUBS) do
+            if IsPartyNight(c, tt) then
+                out[#out + 1] = { id = c.id, name = c.club, pd = d, label = ('%s - %s'):format(c.club, when),
+                    info = d == cur and 'The party is on right now.' or 'Starts at 20:00, runs till 04:00.' }
+            end
+        end
+    end
+    return out
+end)

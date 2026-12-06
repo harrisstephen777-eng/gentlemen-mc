@@ -1,6 +1,6 @@
 Config = {}
 
-Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+Config.ActionKey = 51 -- E on keyboard, A on controller
 Config.DirtyItem = 'black_money' -- the night fence cleans it into your bank
 
 -- LAUNDERING at the fence (night only): he keeps a cut, the rest goes to your bank.

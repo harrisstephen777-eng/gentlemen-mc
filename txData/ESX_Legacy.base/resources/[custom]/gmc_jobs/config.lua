@@ -8,7 +8,7 @@ Config.Center = {
     coords = vector4(-540.5, -209.5, 37.65, 210.0),
 }
 
-Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+Config.ActionKey = 51 -- E on keyboard, A on controller
 
 -- Store counters (from ox_inventory shops) used as delivery stops.
 Config.CityStores = {
@@ -147,11 +147,13 @@ Config.Hospitals = {
 Config.DropRadius = 20.0
 
 -- City ambulances: bodies left lying near you get picked up.
+Config.EmsRideSeconds = 75 -- (2026-12-06) longest ambulance ride to the hospital before it cuts to the bed (A skips)
+
 Config.CityEMS = {
-    waitSeconds = 75,      -- how long a body lies there first (time to go through their pockets)
+    waitSeconds = 45,      -- how long a body lies there first (time to go through their pockets)
     searchRadius = 140.0,  -- bodies this close to you
     spawnMin = 160.0, spawnMax = 320.0,
-    giveUpSeconds = 150,
+    giveUpSeconds = 180,
 }
 
 -- Where the country jobs look for work. Boxes were measured in game on 2026-12-05 by

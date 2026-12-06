@@ -7,6 +7,7 @@ Config.Hospitals = {
     { label = 'Paleto Bay Medical',   coords = vector4(-247.8, 6331.5, 32.4, 225.0) },
 }
 Config.DownSeconds = 20      -- how long you lie there before waking up at the hospital
+Config.EmsMaxSeconds = 150   -- (2026-12-06) longest you wait for the ambulance before waking up anyway
 Config.HospitalBill = 300    -- taken from the bank (only what you can afford)
 
 -- POLICE: GTA's own AI cops chase you when you're wanted.
@@ -45,9 +46,16 @@ Config.CheckIn = {
     spots = {
         { label = 'Pillbox Hill Medical', at = vector3(307.17, -590.81, 43.28), radius = 7.0 },
         { label = 'Pillbox Hill Medical', at = vector3(298.6, -584.5, 43.26), radius = 3.0 },
-        { label = 'Sandy Shores Medical', at = vector3(1839.6, 3672.9, 34.3), radius = 3.0 },
-        { label = 'Paleto Bay Medical',   at = vector3(-247.8, 6331.5, 32.4), radius = 3.0 },
+        { label = 'Sandy Shores Medical', at = vector3(1839.6, 3672.9, 34.3), radius = 7.0 },
+        { label = 'Paleto Bay Medical',   at = vector3(-247.8, 6331.5, 32.4), radius = 7.0 },
     },
     price = 150,        -- bank first, then cash; if you can't pay they treat you anyway and take what you have
     seconds = 12,       -- how long the treatment takes (screen goes dark)
 }
+
+-- BREAKOUTS (2026-12-06): get clear of Bolingbroke and you're out - wanted, and the time you
+-- still owed waits for you (plus a penalty) the next time you're arrested.
+Config.Escape = { stars = 4, penaltySeconds = 1200 }
+
+-- (2026-12-06) Bolingbroke lockdown hours (keep in step with gmc_prison Config.Life.lockdown): arrive then -> your cell
+Config.Lockdown = { from = 20, to = 6 }

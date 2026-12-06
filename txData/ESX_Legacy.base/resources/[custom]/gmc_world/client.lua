@@ -2,6 +2,7 @@
 local KEY = Config.ActionKey
 local talking = nil
 local scared = {} -- peds that won't talk to you any more
+local function pick(t) return t[math.random(#t)] end -- (2026-12-06) up here: greeting() used it before it existed, so talking crashed
 
 -- (2026-12-05) What people say comes from what's actually going on around you: where
 -- you are, the hour, the weather, the state you're in, your patch, the club that runs
@@ -70,7 +71,6 @@ local function smallTalk()
     return pick(lines)
 end
 
-local function pick(t) return t[math.random(#t)] end
 local function isNight()
     local t = GMC.gameTime()
     return t and (t.hour >= 20 or t.hour < 6)
@@ -124,45 +124,44 @@ local function openMenu(ped)
     refreshCtx()
     say(greeting())
 
-    local opts = {
-        { title = 'Make small talk', icon = 'comments', onSelect = function()
+    -- (2026-12-06, user: "I'm standing next to someone I'm trying to make a prospect but I
+    -- can't talk to him") a controller menu (D-pad, A picks, B leaves) instead of the mouse list
+    CreateThread(function()
+        local myClub = GetResourceState('gmc_myclub') == 'started' and exports.gmc_myclub:HasClub()
+        local rows = {}
+        if myClub then rows[#rows + 1] = { label = ('Ask them to join %s'):format(myClub), value = 'join' } end
+        rows[#rows + 1] = { label = 'Make small talk', value = 'talk' }
+        rows[#rows + 1] = { label = 'Ask for directions', value = 'dir' }
+        rows[#rows + 1] = { label = 'Tell them to get lost', value = 'lost' }
+        local v = GMC.choose('Talking to a stranger', rows)
+        if v == 'join' then
+            exports.gmc_myclub:AskToJoin(ped)
+            scared[ped] = true -- one ask per person
+            if talking == ped then release(ped) end
+        elseif v == 'talk' then
             playGesture(ped, 'gestures@m@standing@casual', 'gesture_hello')
             say(smallTalk())
             release(ped)
-        end },
-        { title = 'Ask for directions', icon = 'map-signs', arrow = true, onSelect = function()
+        elseif v == 'dir' then
             local places = {}
-            for _, pl in ipairs(Config.Places) do
-                places[#places + 1] = { title = pl.label, icon = 'location-dot', onSelect = function()
-                    SetNewWaypoint(pl.coords.x, pl.coords.y)
-                    playGesture(ped, 'gestures@m@standing@casual', 'gesture_point')
-                    say(('"%s? Sure, it\'s that way. I marked it on your map."'):format(pl.label))
-                    release(ped)
-                end }
+            for _, pl in ipairs(Config.Places) do places[#places + 1] = { label = pl.label, value = pl } end
+            local pl = GMC.choose('Where to?', places)
+            if pl then
+                SetNewWaypoint(pl.coords.x, pl.coords.y)
+                playGesture(ped, 'gestures@m@standing@casual', 'gesture_point')
+                say(('"%s? Sure, it\'s that way. I marked it on your map."'):format(pl.label))
             end
-            lib.registerContext({ id = 'gmc_world_places', title = 'Where to?', menu = 'gmc_world_talk', options = places, onExit = function() release(ped) end })
-            lib.showContext('gmc_world_places')
-        end },
-        { title = 'Tell them to get lost', icon = 'hand', onSelect = function()
+            release(ped)
+        elseif v == 'lost' then
             say(pick({ '"Alright, alright! I\'m going."', '"Psycho..."', '"Jeez, OK!"' }))
             scared[ped] = true
             SetBlockingOfNonTemporaryEvents(ped, false)
             TaskSmartFleePed(ped, PlayerPedId(), 60.0, 15000, false, false)
             talking = nil
-        end },
-    }
-
-    local myClub = GetResourceState('gmc_myclub') == 'started' and exports.gmc_myclub:HasClub()
-    if myClub then
-        table.insert(opts, 1, { title = ('Ask them to join %s'):format(myClub), icon = 'motorcycle', onSelect = function()
-            exports.gmc_myclub:AskToJoin(ped)
-            scared[ped] = true -- one ask per person
+        else
             if talking == ped then release(ped) end
-        end })
-    end
-
-    lib.registerContext({ id = 'gmc_world_talk', title = 'Talking to a stranger', options = opts, onExit = function() if talking == ped then release(ped) end end })
-    lib.showContext('gmc_world_talk')
+        end
+    end)
 end
 
 CreateThread(function()
@@ -172,12 +171,12 @@ CreateThread(function()
         local prompt, target
         if not talking and not IsEntityDead(me) and GetEntitySpeed(me) < 1.5 and (not IsPedInAnyVehicle(me, false) or GetVehicleClass(GetVehiclePedIsIn(me, false)) == 8) then
             target = personInFront()
-            if target then prompt = '[G] Talk to this person' end
+            if target then prompt = '[X / E] Talk to this person' end
         end
         if prompt then
             sleep = 0
             GMC.prompt(prompt)
-            if IsControlJustReleased(0, KEY) then GMC.prompt(nil) openMenu(target) end
+            if IsControlJustReleased(0, KEY) and not GMC.isMenuOpen() then GMC.prompt(nil) openMenu(target) end
         else
             GMC.prompt(nil)
         end

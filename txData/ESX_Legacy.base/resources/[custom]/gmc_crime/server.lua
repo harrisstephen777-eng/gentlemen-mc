@@ -54,6 +54,7 @@ lib.callback.register('gmc_crime:finish', function(src, completed)
     cooldown[a.key] = os.time() + cfg.cooldownMin * 60
     local amount = math.random(cfg.min, cfg.max)
     giveDirty(src, amount)
+    pcall(function() exports.gmc_myclub:ClubActivity(src, 'rob') end) -- club life: a robbery counts
     return true, amount
 end)
 

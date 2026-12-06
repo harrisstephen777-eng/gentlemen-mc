@@ -339,12 +339,22 @@ CreateThread(function()
             sleep = 0
             local me = GetEntityCoords(PlayerPedId())
             local t = GetGameTimer()
+            -- line of sight, rechecked twice a second
+            if t > (L.losAt or 0) then
+                L.losAt = t + 500
+                local mePed = PlayerPedId()
+                for ped, b in pairs(bubbles) do
+                    if DoesEntityExist(ped) and HasEntityClearLosToEntity(mePed, ped, 17) then b.seenAt = t end
+                end
+            end
             for ped, b in pairs(L.inChurch and {} or bubbles) do
                 if t > b.untilAt or not DoesEntityExist(ped) then
                     bubbles[ped] = nil
                 else
                     local h = GetPedBoneCoords(ped, 31086, 0.0, 0.0, 0.0) -- head
-                    if #(h - me) < 14.0 then
+                    -- only people in the same room as you (not through the clubhouse walls)
+                    if #(h - me) < 14.0 and GetInteriorFromEntity(ped) == GetInteriorFromEntity(PlayerPedId())
+                        and (b.seenAt or 0) + 600 > t then
                         SetDrawOrigin(h.x, h.y, h.z + 0.62, 0)
                         SetTextScale(0.0, 0.52)
                         SetTextFont(4)

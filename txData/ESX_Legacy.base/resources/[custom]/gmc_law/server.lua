@@ -22,6 +22,14 @@ local function saveJail(identifier, remaining)
 end
 
 local function startJail(src, identifier, seconds)
+    -- (2026-12-06) broke out last time? the time you owed comes back, plus the escape penalty
+    local owed = MySQL.scalar.await('SELECT remaining FROM gmc_escaped WHERE identifier = ?', { identifier })
+    if owed then
+        seconds = seconds + owed + Config.Escape.penaltySeconds
+        MySQL.update.await('DELETE FROM gmc_escaped WHERE identifier = ?', { identifier })
+        TriggerClientEvent('gmc_basics:notify', src, { title = 'Bolingbroke Penitentiary', type = 'error', duration = 12000,
+            description = ('Welcome back. The %d min you owed from your breakout is back on - plus %d min for the escape.'):format(math.ceil(owed / 60), Config.Escape.penaltySeconds // 60) })
+    end
     jailed[src] = { identifier = identifier, remaining = seconds }
     saveJail(identifier, seconds)
     TriggerClientEvent('gmc_law:jail', src, seconds)
@@ -190,3 +198,114 @@ lib.callback.register('gmc_law:checkIn', function(src)
     return true, paid, here.label
 end)
 AddEventHandler('playerDropped', function() lastCheckIn[source] = nil end)
+
+-- (2026-12-06) restarted while somebody is locked up: pick their sentence back up from the
+-- database (it used to only load at login, so a restart quietly set everybody free)
+CreateThread(function()
+    Wait(2000)
+    for _, sid in ipairs(GetPlayers()) do
+        local src = tonumber(sid)
+        local x = ESX.GetPlayerFromId(src)
+        if x and not jailed[src] then
+            local remaining = MySQL.scalar.await('SELECT remaining FROM gmc_jail WHERE identifier = ?', { x.identifier })
+            if remaining and remaining > 0 then
+                jailed[src] = { identifier = x.identifier, remaining = remaining }
+                print(('[gmc_law] %s is still serving: %ds left'):format(x.getName(), remaining))
+                TriggerClientEvent('gmc_law:jail', src, remaining) -- (2026-12-06) the client picks it up too
+            end
+        end
+    end
+end)
+
+-- (2026-12-06) for gmc_prison: is somebody locked up, more time for a riot, guns taken off you
+exports('IsJailed', function(src) return jailed[src] ~= nil end)
+exports('AddJailTime', function(src, seconds)
+    local j = jailed[src]
+    if not j then return false end
+    j.remaining = j.remaining + seconds
+    saveJail(j.identifier, j.remaining)
+    TriggerClientEvent('gmc_law:jailTime', src, j.remaining)
+    return j.remaining
+end)
+local function takeGuns(src)
+    local n = 0
+    for _, item in pairs(exports.ox_inventory:GetInventoryItems(src) or {}) do
+        if item and item.name and item.name:find('^WEAPON_') then
+            if exports.ox_inventory:RemoveItem(src, item.name, item.count, nil, item.slot) then n = n + 1 end
+        end
+    end
+    return n
+end
+exports('TakeGuns', takeGuns)
+-- the prison infirmary: whatever you had on you when you went down is gone
+lib.callback.register('gmc_law:infirmary', function(src)
+    if not jailed[src] then return 0 end
+    return takeGuns(src)
+end)
+
+-- console: gmcyard - put everybody who's locked up back down in the (measured) yard
+RegisterCommand('gmcyard', function(src)
+    if src ~= 0 then return end
+    for s, j in pairs(jailed) do
+        TriggerClientEvent('gmc_law:jail', s, j.remaining)
+        print(('[gmc_law] %s put back in the yard (%ds left)'):format(GetPlayerName(s), j.remaining))
+    end
+end, true)
+
+-- BREAKOUT (2026-12-06): the client says you got clear of Bolingbroke
+MySQL.ready(function()
+    MySQL.query.await('CREATE TABLE IF NOT EXISTS gmc_escaped (identifier VARCHAR(80) PRIMARY KEY, remaining INT NOT NULL, at INT NOT NULL)')
+end)
+local quiet = {} -- (2026-12-06) bribed breakouts nobody has noticed yet: src -> { identifier, name }
+lib.callback.register('gmc_law:escape', function(src, isQuiet)
+    local j = jailed[src]
+    if not j then return false end
+    local x = ESX.GetPlayerFromId(src)
+    local ped = GetPlayerPed(src)
+    local p = GetEntityCoords(ped)
+    if #(p - vector3(1690.0, 2580.0, 45.0)) < 120.0 then return false end -- (server sanity: well away from the yard)
+    if isQuiet then
+        -- out through a cut gate with a guard looking the other way: on the books it's a
+        -- breakout, but nobody knows until the morning count
+        jailed[src] = nil
+        MySQL.query.await('INSERT INTO gmc_escaped (identifier, remaining, at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE remaining = VALUES(remaining), at = VALUES(at)',
+            { j.identifier, j.remaining, os.time() })
+        saveJail(j.identifier, 0)
+        quiet[src] = { identifier = j.identifier, name = x and x.getName() or tostring(src) }
+        print(('[gmc_law] %s slipped out quietly with %ds left - nobody knows until the morning count'):format(quiet[src].name, j.remaining))
+        return j.remaining
+    end
+    jailed[src] = nil
+    MySQL.query.await('INSERT INTO gmc_escaped (identifier, remaining, at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE remaining = VALUES(remaining), at = VALUES(at)',
+        { j.identifier, j.remaining, os.time() })
+    saveJail(j.identifier, 0)
+    print(('[gmc_law] %s BROKE OUT of Bolingbroke with %ds left'):format(x and x.getName() or src, j.remaining))
+    pcall(function() exports.gmc_gangs:AddNews(('Breakout at Bolingbroke: %s went over the wall. LSPD and the Sheriff are searching the desert.'):format(x and x.getName() or 'an inmate')) end)
+    TriggerEvent('gmc_street:escaped', src, j.identifier)
+    return j.remaining
+end)
+
+
+-- (2026-12-06) the morning count: lockdown ends and somebody's bunk is empty
+CreateThread(function()
+    local lastHour = nil
+    while true do
+        Wait(2000)
+        local t = GlobalState.gmcTime
+        if t and Config.Lockdown and t.hour ~= lastHour then
+            if t.hour == Config.Lockdown.to and next(quiet) then
+                for src, q in pairs(quiet) do
+                    print(('[gmc_law] morning count: %s is missing'):format(q.name))
+                    pcall(function() exports.gmc_gangs:AddNews(('Morning count at Bolingbroke came up one short: %s is gone. Nobody saw a thing. LSPD and the Sheriff are searching.'):format(q.name)) end)
+                    if GetPlayerName(src) then
+                        TriggerClientEvent('gmc_law:missed', src)
+                        TriggerEvent('gmc_street:escaped', src, q.identifier)
+                    end
+                end
+                quiet = {}
+            end
+            lastHour = t.hour
+        end
+    end
+end)
+AddEventHandler('playerDropped', function() quiet[source] = nil end) -- the escape stays on the books (gmc_escaped)

@@ -52,6 +52,40 @@ function GMC.roadNode(pos)
     return pos, 0.0
 end
 
+-- (2026-12-06) Does walking straight from a to b take you across a road? People we
+-- send walking up to the player are only picked from his side of the street.
+function GMC.crossesRoad(a, b)
+    local d = #(vector2(b.x, b.y) - vector2(a.x, a.y))
+    if d < 0.5 then return false end
+    for t = 0.0, d, 1.0 do
+        local k = t / d
+        local x, y, z = a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k
+        if IsPointOnRoad(x, y, z, 0) then return true end
+    end
+    return false
+end
+
+-- (2026-12-06) The curb next to `target`: the edge of the nearest road on the side
+-- facing target (one step in from the pavement), with the road's heading.
+function GMC.curbSpot(target)
+    local node, heading = GMC.roadNode(target)
+    local dx, dy = target.x - node.x, target.y - node.y
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1.0 then -- standing on the road: go out sideways to the nearest edge
+        local r = math.rad(heading)
+        dx, dy, len = math.cos(r), math.sin(r), 1.0
+    end
+    dx, dy = dx / len, dy / len
+    for t = 0.5, 25.0, 0.5 do
+        local x, y = node.x + dx * t, node.y + dy * t
+        if not IsPointOnRoad(x, y, node.z + 0.3, 0) then
+            local back = math.max(0.0, t - 1.3)
+            return vector3(node.x + dx * back, node.y + dy * back, node.z), heading
+        end
+    end
+    return node, heading
+end
+
 -- A random road spot between minDist and maxDist meters from `from`.
 function GMC.randomRoadSpot(from, minDist, maxDist)
     for _ = 1, 25 do
@@ -127,17 +161,33 @@ end)
 -- CONTROLLER SUPPORT (2026-12-03): the player uses an Xbox controller only.
 -- ox_lib's context menus / alert & input dialogs are mouse windows, so in every
 -- resource that loads this file they are swapped for D-pad menus (up/down,
--- A = select, B = back) and GTA's on-screen keyboard. Interact = D-pad Right
+-- A = select, B = back) and GTA's on-screen keyboard. Interact = A
 -- (control 51, E on keyboard). Prompt text shows the right button.
 -- ===========================================================================
 GMC.KEY = 51
+
+-- INTERACT BUTTON (2026-12-06, user: "make it like GTA controller configuration"): talking,
+-- buying, picking things up is one FiveM key mapping, "Interact", rebindable in GTA's
+-- Settings > Key Bindings > FiveM. Default controller A, keyboard E. A (control 51)
+-- no longer interacts: every check of control 51 in our scripts now means "Interact was
+-- pressed" (gmc_basics/client.lua fires it, skipping presses that went to a menu).
+local interactAt, interactUsed = 0, 0
+AddEventHandler('gmc_basics:interact', function() interactAt = GetGameTimer() end)
+local function interactFired()
+    if interactAt > interactUsed and GetGameTimer() - interactAt < 350 then interactUsed = interactAt return true end
+    return false
+end
+local nativeJR, nativeJP = IsControlJustReleased, IsControlJustPressed
+IsControlJustReleased = function(pad, control) if control == 51 then return interactFired() end return nativeJR(pad, control) end
+IsControlJustPressed = function(pad, control) if control == 51 then return interactFired() end return nativeJP(pad, control) end
+GMC.interactPressed = interactFired
 
 local function usingPad() return not IsUsingKeyboard(0) end
 
 function GMC.buttonText(text)
     if type(text) ~= 'string' then return text end
     if usingPad() then
-        text = text:gsub('%[G%]', '[D-pad Right]'):gsub('%[E%]', '[D-pad Right]')
+        text = text:gsub('%[G%]', '[A]'):gsub('%[E%]', '[A]')
         text = text:gsub('%[X%]', '[D-pad Down]'):gsub('%[Z%]', '[D-pad Down]')
     else
         text = text:gsub('%[G%]', '[E]'):gsub('%[X%]', '[Z]')
@@ -189,7 +239,7 @@ local function lineCount(text, x, y, scale, wrapTo)
     return EndTextCommandLineCount(x, y)
 end
 
-local function closeMenu() menu = nil end
+local function closeMenu() menu = nil TriggerEvent('gmc_basics:menuState', GetCurrentResourceName(), false) end
 
 -- sizes: the menu is read from the couch on a TV, so it is drawn big
 local MS = { W = 0.36, title = 0.74, titleH = 0.060, rowH = 0.050, label = 0.58, foot = 0.46, footH = 0.040,
@@ -268,6 +318,7 @@ end)
 function GMC.openMenu(title, items, onSelect, onBack, onHover)
     if #items == 0 then items = { { label = '(nothing here)' } } end
     menu = { title = title or '', items = items, index = 1, top = 1, onSelect = onSelect or function() end, onBack = onBack, onHover = onHover }
+    TriggerEvent('gmc_basics:menuState', GetCurrentResourceName(), true)
     -- don't let the button that opened it also count as a press in the menu
     for _ = 1, 2 do Wait(0) end
 end
@@ -594,7 +645,7 @@ CreateThread(function()
             end
             if near then
                 sleep = 0
-                if not lootShown then GMC.prompt('[E] Take their money and gun') lootShown = true end
+                if not lootShown then GMC.prompt('[X / E] Take their money and gun') lootShown = true end
                 if IsControlJustReleased(0, 51) then
                     GMC.prompt(nil) lootShown = false
                     loot(near, nf)
@@ -634,3 +685,121 @@ CreateThread(function()
         Wait(sleep)
     end
 end)
+
+-- GMC.findLot (2026-12-06): measure, in game, a flat open lot off the road with a real
+-- building wall next to it (for a door). Nothing hand-placed: only what the rays hit.
+-- opts = { zone = 'CODE', box = {x1,x2,y1,y2}, near = vector3, radius = 140, step = 8,
+--          vehicle = true (a road within 40 m, for driving in), avoid = { vector3... } (45 m) }
+-- Runs in a thread (it yields). Returns { lot = vector3, door = vector4 } or nil.
+if IsDuplicityVersion and not IsDuplicityVersion() then
+    local function fl_ray(a, b, flags)
+        local h = StartExpensiveSynchronousShapeTestLosProbe(a.x, a.y, a.z, b.x, b.y, b.z, flags or 1, PlayerPedId(), 0)
+        local _, hit, pos, normal, ent = GetShapeTestResult(h)
+        return (hit == true or hit == 1), pos, normal, ent
+    end
+    local function fl_ground(x, y, z)
+        local ok, gz = GetGroundZFor_3dCoord(x, y, z + 8.0, false)
+        return ok, gz
+    end
+    local function fl_door(x, y, gz)
+        local best, bd
+        for a = 0, 345, 15 do
+            local r = math.rad(a)
+            local from = vector3(x, y, gz + 1.2)
+            local hit, pos, n, ent = fl_ray(from, vector3(x + math.cos(r) * 30.0, y + math.sin(r) * 30.0, gz + 1.2), 1)
+            if hit and ent == 0 and math.abs(n.z) < 0.3 then
+                local d = #(vector2(pos.x, pos.y) - vector2(x, y))
+                if d > 6.0 and (not bd or d < bd) then
+                    -- a building, not a fence: the same wall is still there 3.5 m up
+                    local hi = vector3(x, y, gz + 4.7)
+                    local hit2, pos2 = fl_ray(hi, vector3(x + math.cos(r) * 30.0, y + math.sin(r) * 30.0, gz + 4.7), 1)
+                    if hit2 and math.abs(#(vector2(pos2.x, pos2.y) - vector2(x, y)) - d) < 1.0 then
+                        local dx, dy = pos.x + n.x * 0.9, pos.y + n.y * 0.9
+                        local ok, dz = fl_ground(dx, dy, gz)
+                        if ok and math.abs(dz - gz) < 1.5 and not IsPointOnRoad(dx, dy, dz, 0) then
+                            best, bd = vector4(dx, dy, dz + 1.0, GetHeadingFromVector_2d(-n.x, -n.y)), d
+                        end
+                    end
+                end
+            end
+        end
+        return best, bd
+    end
+    -- GMC.findBuildingDoor(anchor): the street-level door of the building that holds the
+    -- point 'anchor' (an apartment up in a tower, a house on a hill). Walks out from the
+    -- anchor in rings, finds open ground at street level, and fires a ray back at the
+    -- building: the first real wall it hits (still there 3.5 m up) gets the door, 0.9 m out.
+    -- Collision has to be loaded (the player within ~150 m). Returns vector4 or nil.
+    function GMC.findBuildingDoor(anchor)
+        local okN, node = GetClosestVehicleNode(anchor.x, anchor.y, anchor.z, 1, 3.0, 0)
+        local refZ = okN and node.z or anchor.z
+        -- a house on a hill: its floor is close to its road; a tower: the street is far below
+        if anchor.z - refZ < 6.0 then refZ = math.max(refZ, anchor.z - 2.0) end
+        for r = 4.0, 70.0, 2.0 do
+            for a = 0, 350, 10 do
+                local ang = math.rad(a)
+                local x, y = anchor.x + math.cos(ang) * r, anchor.y + math.sin(ang) * r
+                local ok, gz = GetGroundZFor_3dCoord(x, y, refZ + 4.0, false)
+                if ok and math.abs(gz - refZ) < 4.0 and not IsPointOnRoad(x, y, gz, 0) and GetInteriorAtCoords(x, y, gz + 1.0) == 0 then
+                    local from = vector3(x, y, gz + 1.2)
+                    local to = vector3(anchor.x, anchor.y, gz + 1.2)
+                    local hit, pos, n, ent = fl_ray(from, to, 1)
+                    local d = hit and #(vector2(pos.x, pos.y) - vector2(x, y)) or nil
+                    if hit and ent == 0 and math.abs(n.z) < 0.3 and d > 0.8 then
+                        local hit2, pos2 = fl_ray(vector3(x, y, gz + 4.7), vector3(anchor.x, anchor.y, gz + 4.7), 1)
+                        if hit2 and math.abs(#(vector2(pos2.x, pos2.y) - vector2(x, y)) - d) < 1.5 then
+                            local dx, dy = pos.x + n.x * 0.9, pos.y + n.y * 0.9
+                            local ok2, dz = GetGroundZFor_3dCoord(dx, dy, gz + 2.0, false)
+                            if ok2 and math.abs(dz - gz) < 1.0 then
+                                return vector4(dx, dy, dz + 1.0, GetHeadingFromVector_2d(-n.x, -n.y))
+                            end
+                        end
+                    end
+                end
+            end
+            Wait(0)
+        end
+        return nil
+    end
+
+    function GMC.findLot(opts)
+        local b, step = opts.box, opts.step or 8.0
+        local near, radius = opts.near, opts.radius or 140.0
+        local best, bestScore
+        for x = math.max(b.x1, near.x - radius), math.min(b.x2, near.x + radius), step do
+            for y = math.max(b.y1, near.y - radius), math.min(b.y2, near.y + radius), step do
+                if (not opts.zone or GetNameOfZone(x, y, 30.0) == opts.zone) then
+                    local ok, gz = fl_ground(x, y, near.z + 40.0)
+                    local far = true
+                    for _, a in ipairs(opts.avoid or {}) do if #(vector2(a.x, a.y) - vector2(x, y)) < 45.0 then far = false break end end
+                    if ok and far and math.abs(gz - near.z) < 25.0 and not IsPointOnRoad(x, y, gz, 0) and GetInteriorAtCoords(x, y, gz + 1.0) == 0 then
+                        local okN, node = GetClosestVehicleNode(x, y, gz, 1, 3.0, 0)
+                        local nd = okN and #(vector2(node.x, node.y) - vector2(x, y)) or 999
+                        if okN and math.abs(node.z - gz) < 4.0 and (not opts.vehicle or nd < 40.0) then
+                            local good, open = true, 0
+                            for a = 0, 315, 45 do
+                                local r = math.rad(a)
+                                local cx, cy = math.cos(r), math.sin(r)
+                                for _, d in ipairs({ 4.0, 7.0 }) do
+                                    local ok2, z2 = fl_ground(x + cx * d, y + cy * d, gz)
+                                    if not ok2 or math.abs(z2 - gz) > 0.6 or IsPointOnRoad(x + cx * d, y + cy * d, z2, 0) then good = false end
+                                end
+                                if not good then break end
+                                if not fl_ray(vector3(x, y, gz + 1.0), vector3(x + cx * 8.0, y + cy * 8.0, gz + 1.0), 1 + 16) then open = open + 1 end
+                            end
+                            if good and open >= 6 then
+                                local door, dd = fl_door(x, y, gz)
+                                if door then
+                                    local score = dd + nd * 0.3
+                                    if not bestScore or score < bestScore then best, bestScore = { lot = vector3(x, y, gz), door = door }, score end
+                                end
+                            end
+                        end
+                    end
+                end
+                Wait(0)
+            end
+        end
+        return best
+    end
+end

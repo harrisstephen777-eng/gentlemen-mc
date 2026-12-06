@@ -36,11 +36,12 @@ end)
 lib.callback.register('gmc_story:poolBet', function(src, clubId, amount)
     local x = ESX.GetPlayerFromId(src)
     amount = tonumber(amount)
-    if not x or (amount ~= 50 and amount ~= 200) then return false end
-    if bets[src] then return false, 'Finish the game you\'re in.' end
-    if cash(x) < amount then return false, ('"Put $%d on the rail first."'):format(amount) end
-    x.removeAccountMoney('money', amount, 'Pool bet')
-    bets[src] = { amount = amount, at = os.time() }
+    if not x or (amount ~= 0 and amount ~= 50 and amount ~= 200) then return false end
+    if bets[src] and os.time() - bets[src].at < 600 then return false, 'Finish the game you\'re in.' end
+    local fee = 5 -- the table: $5 a rack
+    if cash(x) < amount + fee then return false, ('"That\'s $%d on the rail. You ain\'t got it."'):format(amount + fee) end
+    x.removeAccountMoney('money', amount + fee, amount > 0 and 'Pool bet + table' or 'Pool table')
+    bets[src] = amount > 0 and { amount = amount, at = os.time() } or nil
     return true
 end)
 

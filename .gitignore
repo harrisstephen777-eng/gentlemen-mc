@@ -22,3 +22,6 @@ cache/
 # Local backups and dev dumps
 *.bak*
 deco_*.txt
+
+# Third-party mods (licenses unknown / no reupload) - keep on this PC only
+/txData/ESX_Legacy.base/resources/[[]thirdparty[]]/

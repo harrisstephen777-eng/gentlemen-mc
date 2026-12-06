@@ -5,6 +5,8 @@ local S = nil              -- state from the server
 local compound = { peds = {}, qm = nil, key = nil }
 local W = nil              -- the fight in progress
 local offered = {}         -- peds you already offered product to
+local asked = {}           -- ped -> true: they walked up and asked you first (no need to feel them out)
+local regularOf = {}       -- ped -> regular row (they came to you)
 local blip = nil
 
 local function say(text, kind, title) GMC.notify(title or CP.label, text, kind or 'inform', 9000) end
@@ -38,8 +40,15 @@ local function shelfText()
     return table.concat(parts, ', ')
 end
 
+-- (2026-12-06, user: "somebody asked me if I was holding but I'm in the penitentiary")
+-- locked up: your stash is outside, nobody comes to buy, no regulars
+local function lockedUp()
+    if GetResourceState('gmc_law') ~= 'started' then return false end
+    local ok, yes = pcall(function() return exports.gmc_law:InJail() end)
+    return ok and yes
+end
 local function hasStock()
-    if not S then return false end
+    if not S or lockedUp() then return false end
     for _, n in pairs(S.stock) do if n > 0 then return true end end
     return false
 end
@@ -224,6 +233,7 @@ local function nearParty()
 end
 
 local function buyerNearby()
+    if lockedUp() then return nil end
     local me = PlayerPedId()
     local p = GetEntityCoords(me)
     local party = nearParty()
@@ -237,7 +247,9 @@ local function buyerNearby()
                 local scripted = IsEntityAMissionEntity(ped)
                 -- strangers on the street, or the crowd at a club party; never cops, guards, shopkeepers
                 local uc = GetResourceState('gmc_undercover') == 'started' and exports.gmc_undercover:IsOurPed(ped)
-                if t ~= 6 and t ~= 27 and t ~= 29 and (not scripted or party or uc) and ped ~= compound.qm then
+                -- the people living in the Skid Row camp buy (2026-12-06)
+                local skid = GetResourceState('gmc_skidrow') == 'started' and exports.gmc_skidrow:IsCampPed(ped)
+                if t ~= 6 and t ~= 27 and t ~= 29 and (not scripted or party or uc or skid or regularOf[ped]) and ped ~= compound.qm then
                     best, bestD = ped, d
                 end
             end
@@ -260,23 +272,209 @@ local function whoIs(ped)
     return 'them', nil
 end
 
-local function offer(ped)
-    offered[ped] = true
+-- (2026-12-06, user: "I need to ask him if he wants some drugs first") you feel them out
+-- before you show anything. Some aren't interested and walk off; the ones who are ask
+-- what you've got. Returns true if they want to see what you're holding.
+local OPENERS = {
+    { label = '"You looking for anything?"', value = 'straight', description = 'Straight to it.' },
+    { label = '"You party?"', value = 'party', description = 'Easy, friendly.' },
+    { label = '"You look like you could use something to take the edge off."', value = 'edge', description = 'Read them first.' },
+    { label = 'Never mind', value = nil },
+}
+local YES = {
+    straight = { [["...Depends. What you got?"]], [["Maybe. Whatcha holding?"]], [["Keep your voice down. Yeah. What is it?"]] },
+    party = { [["Ha. Sometimes. You got something?"]], [["Who don't? What you got on you?"]] },
+    edge = { [["Man, you have no idea. What you got?"]], [["That obvious, huh? Yeah. Show me."]] },
+}
+local NO = {
+    straight = { [["Nah, man. I'm good."]], [["What? No. Get away from me."]], [["I don't do that stuff."]] },
+    party = { [["Not like that I don't."]], [["I'm good, thanks."]] },
+    edge = { [["I'm fine. Mind your business."]], [["Do I know you?"]] },
+}
+local function feelOut(ped, name)
+    local me = PlayerPedId()
+    ClearPedTasks(ped)
+    TaskTurnPedToFaceEntity(ped, me, -1)
+    TaskTurnPedToFaceEntity(me, ped, 1500)
+    local how = GMC.choose(('Talk to %s'):format(name), OPENERS, ('%s looks you over.'):format(name))
+    if not how or not DoesEntityExist(ped) or IsPedDeadOrDying(ped, true) then return false end
+    -- street people and hood types are more likely to be buying; the way you ask matters a little
+    local t = GetPedType(ped)
+    local chance = 0.45
+    if t == 26 or t == 7 then chance = 0.55 end                 -- young street guys / hood types
+    if GetPedRelationshipGroupHash(ped) == `AMBIENT_GANG_BALLAS` or GetPedRelationshipGroupHash(ped) == `AMBIENT_GANG_FAMILY`
+        or GetPedRelationshipGroupHash(ped) == `AMBIENT_GANG_MEXICAN` or GetPedRelationshipGroupHash(ped) == `AMBIENT_GANG_LOST` then chance = 0.75 end
+    -- Skid Row: almost everybody there is buying
+    if GetResourceState('gmc_skidrow') == 'started' and exports.gmc_skidrow:IsCampPed(ped) then chance = 0.85 end
+    if how == 'edge' then chance = chance + 0.08 elseif how == 'straight' then chance = chance - 0.05 end
+    if math.random() < chance then
+        local l = YES[how]
+        PlayAmbientSpeech1(ped, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
+        say(('%s: %s'):format(name, l[math.random(#l)]), 'inform', name)
+        Wait(900)
+        return true
+    end
+    -- (2026-12-06, user) a "no" is not the end: back off and they just carry on. Only if
+    -- you keep forcing it do they walk off - and some get mad and swing on you.
+    local l = NO[how]
+    PlayAmbientSpeech1(ped, 'GENERIC_NO', 'SPEECH_PARAMS_FORCE_NORMAL')
+    local said = l[math.random(#l)]
+    local gang = chance >= 0.75 and chance < 0.85
+    local temper = gang and 0.7 or (t == 26 or t == 7) and 0.45 or 0.3  -- how likely forcing it starts a fight
+    local PUSH = {
+        { [["Come on, man. First one's on me."]], [["Just try it. You'll thank me."]], [["Everybody says that. Come on."]] },
+        { [["I'm not leaving till you buy something."]], [["What, you too good for my stuff?"]], [["Don't be like that. Just take it."]] },
+    }
+    local REPLY = { [["I SAID no. Back up."]], [["Are you deaf? No."]], [["Man, I said I'm good. Drop it."]] }
+    for push = 1, 2 do
+        local pick = GMC.choose(name, {
+            { label = PUSH[push][math.random(#PUSH[push])], value = 'push', description = push == 1 and 'Push it.' or 'Force it. They might not take this well.' },
+            { label = [["Aight, my bad. Have a good one."]], value = 'back' },
+        }, ('%s: %s'):format(name, said))
+        if not DoesEntityExist(ped) or IsPedDeadOrDying(ped, true) then return false end
+        if pick ~= 'push' then
+            -- no harm done: they go back to what they were doing
+            say(('%s: %s'):format(name, ({ [["No problem."]], [["Yeah. You too."]], [["Mm-hm."]] })[math.random(3)]), 'inform', name)
+            ClearPedTasks(ped)
+            return false
+        end
+        -- sometimes pushing works
+        if math.random() < (push == 1 and 0.2 or 0.1) then
+            PlayAmbientSpeech1(ped, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
+            say(('%s: %s'):format(name, [["...Fine. What you got? Just this once."]]), 'inform', name)
+            Wait(900)
+            return true
+        end
+        if push == 1 then
+            PlayAmbientSpeech1(ped, 'GENERIC_FRIGHTENED_MED', 'SPEECH_PARAMS_FORCE_NORMAL')
+            said = REPLY[math.random(#REPLY)]
+        end
+    end
+    -- forced it twice: they're done with you
+    if math.random() < temper then
+        PlayAmbientSpeech1(ped, 'GENERIC_INSULT_HIGH', 'SPEECH_PARAMS_FORCE_SHOUTED')
+        say(('%s: %s'):format(name, [["You don't listen, huh? I'll MAKE you listen!"]]), 'error', name)
+        SetPedFleeAttributes(ped, 0, false)
+        SetPedCombatAttributes(ped, 46, true)
+        TaskCombatPed(ped, me, 0, 16)
+    else
+        PlayAmbientSpeech1(ped, 'GENERIC_INSULT_MED', 'SPEECH_PARAMS_FORCE_SHOUTED')
+        say(('%s: %s'):format(name, [["Get the hell away from me, creep."]]), 'error', name)
+        TaskWanderStandard(ped, 10.0, 10)
+        SetPedMoveRateOverride(ped, 1.25)
+    end
+    return false
+end
+
+-- (2026-12-06, user: "it just jumps to the option to sell them something without having a
+-- conversation of what they're looking for or if they are an undercover cop"). Before you
+-- show anything you talk: ask what they want, how much, whether they're a cop. Cops lie
+-- about it, but some give themselves away; a few honest buyers are just nervous.
+-- Returns the product they asked for, or false (you walked away).
+local COP_TELLS = {
+    [["Me? Nah. Why - are YOU a cop?"]] , [["No. Look, I'm not a cop, okay? Can we do this?"]],
+    [["Ha. No. So... how much for an eight-ball? And where'd you get it?"]],
+    [["Cops can't lie about being cops, right? So no."]], [["No, no. Just - stand over here, by the car."]],
+}
+local COP_CLEAN = { [["Do I look like a cop? Look at my shoes, man."]], [["Hell no. Cops wish they had my problems."]], [["Nah. You want to see my track marks?"]] }
+local NERVOUS = { [["W-what? No! Why would you ask that?"]], [["...No. You're freaking me out, man."]] }
+local WANTS = {
+    weed = { [["Just some weed. Something to mellow out."]], [["Green. Whatever you got."]] },
+    meth = { [["Crystal. I gotta stay up, got a long shift."]], [["Ice, if you got it."]] },
+    coke = { [["A little blow. Party tonight."]], [["Snow. Good stuff, not stepped on."]] },
+}
+local function talkFirst(ped, name, copId)
+    local me = PlayerPedId()
+    -- what they're after (often something you carry, not always)
+    local have, all = {}, {}
+    for _, p in ipairs(C.Product) do
+        if WANTS[p.id] then all[#all + 1] = p.id if (S.stock[p.id] or 0) > 0 then have[#have + 1] = p.id end end
+    end
+    local want = (#have > 0 and math.random() < 0.75) and have[math.random(#have)] or all[math.random(#all)]
+    local asked = {}
+    while true do
+        if not DoesEntityExist(ped) or IsPedDeadOrDying(ped, true) then return false end
+        TaskTurnPedToFaceEntity(ped, me, -1)
+        local opts = {}
+        if not asked.what then opts[#opts + 1] = { label = '"What you looking for?"', value = 'what' } end
+        if asked.what and not asked.much then opts[#opts + 1] = { label = '"How much you need?"', value = 'much' } end
+        if not asked.cop then opts[#opts + 1] = { label = '"You a cop?"', value = 'cop', description = 'They might lie. Watch how they answer.' } end
+        if not asked.cash then opts[#opts + 1] = { label = '"Let me see the money first."', value = 'cash' } end
+        opts[#opts + 1] = { label = 'Show them what you got', value = 'show' }
+        opts[#opts + 1] = { label = '"Nah. Not today." (walk away)', value = 'leave' }
+        -- (2026-12-06, user: "their responses should appear in the same place and the same way the
+        -- city news appear") every answer also goes to the message box, top right
+        if asked.last and asked.last ~= asked.shown then asked.shown = asked.last GMC.notify(name, asked.last, 'inform', 9000) end
+        local v = GMC.choose(('Talking to %s'):format(name), opts, asked.last)
+        if v == nil or v == 'leave' then
+            say(('%s: %s'):format(name, ({ [["Whatever, man."]], [["Your loss."]], [["Fine. I'll find somebody else."]] })[math.random(3)]), 'inform', name)
+            ClearPedTasks(ped) TaskWanderStandard(ped, 10.0, 10)
+            return false
+        elseif v == 'show' then
+            return want
+        elseif v == 'what' then
+            asked.what = true
+            local l = WANTS[want]
+            asked.last = ('%s: %s'):format(name, l[math.random(#l)])
+            PlayAmbientSpeech1(ped, 'GENERIC_HI', 'SPEECH_PARAMS_FORCE_NORMAL')
+        elseif v == 'much' then
+            asked.much = true
+            asked.last = ('%s: %s'):format(name, ({ [["Just one. If it's good I'll be back."]], [["One, maybe two. Depends on the price."]], [["Whatever I can get for what I got on me."]] })[math.random(3)])
+        elseif v == 'cop' then
+            asked.cop = true
+            local line
+            if copId then
+                line = math.random() < 0.55 and COP_TELLS[math.random(#COP_TELLS)] or COP_CLEAN[math.random(#COP_CLEAN)]
+            else
+                line = math.random() < 0.15 and NERVOUS[math.random(#NERVOUS)] or COP_CLEAN[math.random(#COP_CLEAN)]
+            end
+            asked.last = ('%s: %s'):format(name, line)
+            PlayAmbientSpeech1(ped, 'GENERIC_CURSE_MED', 'SPEECH_PARAMS_FORCE_NORMAL')
+        elseif v == 'cash' then
+            asked.cash = true
+            if copId and math.random() < 0.4 then
+                asked.last = ('%s: %s'):format(name, [["It's... in the car. Come with me, it's right over here."]])
+            else
+                asked.last = ('%s flashes a fold of bills. "It\'s here. Relax."'):format(name)
+            end
+        end
+    end
+end
+
+-- (2026-12-06, user: "before I can finish the dialogue Kenny Jenkins walked away") a buyer
+-- you're talking to stays put until the whole conversation is over
+Dealing = {}
+local function offerInner(ped)
     local name, copId = whoIs(ped)
+    local reg = regularOf[ped]
+    if reg then name, copId = reg.name, nil end
+    if not reg and not asked[ped] and not feelOut(ped, name) then return end
+    local want = talkFirst(ped, name, copId)
+    if not want then return end
     local choices = {}
     for _, p in ipairs(C.Product) do
         local n = S.stock[p.id] or 0
-        if n > 0 then choices[#choices + 1] = { label = ('%s  (you have %d)'):format(p.label, n), value = p.id } end
+        if n > 0 then
+            local row = { label = ('%s  (you have %d)%s'):format(p.label, n, p.id == want and '  - what they want' or ''), value = p.id }
+            if p.id == want then table.insert(choices, 1, row) else choices[#choices + 1] = row end
+        end
     end
-    local item = GMC.choose(('Offer %s what?'):format(name), choices)
+    if #choices == 0 then say("You're out. Nothing to show.", 'error') return end
+    local item = GMC.choose(('Show %s what you got'):format(name), choices, ('%s is waiting.'):format(name))
     if not item or not DoesEntityExist(ped) or IsPedDeadOrDying(ped, true) then return end
+    if item ~= want and WANTS[want] and math.random() < 0.4 then
+        say(('%s: "That\'s not what I asked for. Forget it."'):format(name), 'error', name)
+        TaskWanderStandard(ped, 10.0, 10)
+        return
+    end
     local me = PlayerPedId()
     ClearPedTasks(ped)
-    TaskTurnPedToFaceEntity(ped, me, 1500)
+    TaskTurnPedToFaceEntity(ped, me, -1)
     TaskTurnPedToFaceEntity(me, ped, 1500)
     Wait(1300)
     local here = GetEntityCoords(PlayerPedId())
-    local r = lib.callback.await('gmc_turf:streetSell', false, item, copId, GetNameOfZone(here.x, here.y, here.z))
+    local buyer = { name = name, model = GetEntityModel(ped), regular = reg and reg.id or nil }
+    local r = lib.callback.await('gmc_turf:streetSell', false, item, copId, GetNameOfZone(here.x, here.y, here.z), buyer)
     if not r or r.result == 'none' then return end
     if r.result == 'refuse' then
         PlayAmbientSpeech1(ped, 'GENERIC_NO', 'SPEECH_PARAMS_FORCE_NORMAL')
@@ -294,9 +492,39 @@ local function offer(ped)
         Wait(2000)
         say(('Sold %d %s%s of %s to %s for $%d (dirty money).%s%s'):format(r.qty, r.unit, r.qty == 1 and '' or 's', r.label, name, r.total,
             r.club and (' ' .. r.club .. ' won\'t forget it.') or '', r.turf and (' ' .. r.turf) or ''), 'success', 'Sale')
+        if r.regular then Wait(1500) say(r.regular, 'success', 'New regular') end
         TaskWanderStandard(ped, 10.0, 10)
     end
     refresh()
+end
+
+local function offer(ped)
+    offered[ped] = true
+    Dealing[ped] = true
+    -- (2026-12-06, user: "Bobby Fox just walked away before we finish the dialogue") a street
+    -- ped with nothing to do goes back to wandering, so while you talk he's held: kept by
+    -- the script and turned back to you whenever he drifts
+    local wasMission = IsEntityAMissionEntity(ped)
+    if not wasMission then SetEntityAsMissionEntity(ped, true, true) end
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    ClearPedTasks(ped)
+    TaskTurnPedToFaceEntity(ped, PlayerPedId(), -1)
+    CreateThread(function()
+        while Dealing[ped] do
+            Wait(1000)
+            if Dealing[ped] and GMC.isMenuOpen() and DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true)
+                and (GetEntitySpeed(ped) > 0.3 or GetScriptTaskStatus(ped, GetHashKey('SCRIPT_TASK_TURN_PED_TO_FACE_ENTITY')) == 7) then -- walking off / not facing you
+                ClearPedTasks(ped)
+                TaskTurnPedToFaceEntity(ped, PlayerPedId(), -1)
+            end
+        end
+    end)
+    print(('[gmc_turf] talking to %s'):format((whoIs(ped))))
+    local ok, err = pcall(offerInner, ped)
+    if not ok then print('[gmc_turf] offer error: ' .. tostring(err)) end
+    Dealing[ped] = nil
+    print(('[gmc_turf] done talking to %s'):format((whoIs(ped))))
+    if not wasMission and DoesEntityExist(ped) then SetPedAsNoLongerNeeded(ped) end
 end
 
 -- ------------------------------------------------------------------ fights (in waves)
@@ -584,9 +812,11 @@ CreateThread(function()
             if buyer then
                 sleep = 0
                 BeginTextCommandDisplayHelp('STRING')
-                AddTextComponentSubstringPlayerName(('~INPUT_DETONATE~ Offer product to %s'):format((whoIs(buyer))))
+                -- (2026-12-06, user: "the left direction button is for my phone and to talk to people and
+                -- that gets confusing") talking to people is A (Interact); D-pad Left is only the phone
+                AddTextComponentSubstringPlayerName(('Press ~b~X~s~ / ~b~E~s~ to talk to %s'):format((whoIs(buyer))))
                 EndTextCommandDisplayHelp(0, false, false, -1)
-                if IsControlJustReleased(0, 47) then offer(buyer) end
+                if IsControlJustReleased(0, 51) then offer(buyer) end
             else
                 sleep = math.min(sleep, 250)
             end
@@ -597,7 +827,7 @@ end)
 
 -- D-pad Left is "offer product" next to a buyer; the phone stays in your pocket then
 OfferShownAt = 0
-exports('OfferingProduct', function() return GetGameTimer() - OfferShownAt < 500 end)
+exports('OfferingProduct', function() return false end) -- (2026-12-06) D-pad Left is only the phone now
 
 -- ------------------------------------------------------------------ phone "Clubs" app
 local STANCE = { ally = 'allied with %s', patched = 'patched over to %s', enemy = 'ENEMY of %s' }
@@ -747,7 +977,7 @@ CreateThread(function()
                     and not IsPedInAnyVehicle(ped, true) and not IsEntityAMissionEntity(ped) then
                     local t = GetPedType(ped)
                     local d = #(GetEntityCoords(ped) - p)
-                    if t ~= 6 and t ~= 27 and t ~= 29 and d > 12.0 and d < 45.0 then pick = ped break end
+                    if t ~= 6 and t ~= 27 and t ~= 29 and d > 12.0 and d < 45.0 and not GMC.crossesRoad(GetEntityCoords(ped), p) then pick = ped break end
                 end
             end
             if pick then
@@ -759,8 +989,9 @@ CreateThread(function()
                 if DoesEntityExist(pick) and #(GetEntityCoords(pick) - GetEntityCoords(PlayerPedId())) <= 2.2 then
                     ClearPedTasks(pick)
                     TaskTurnPedToFaceEntity(pick, PlayerPedId(), -1)
-                    GMC.notify('Street', ASKS[math.random(#ASKS)] .. '  (D-pad Left to sell)', 'inform', 8000)
-                    local waitUntil = GetGameTimer() + 20000
+                    asked[pick] = true
+                    GMC.notify('Street', ASKS[math.random(#ASKS)] .. '  (press X to talk)', 'inform', 10000)
+                    local waitUntil = GetGameTimer() + 45000
                     while GetGameTimer() < waitUntil and DoesEntityExist(pick) and not offered[pick] do Wait(500) end
                 end
                 if DoesEntityExist(pick) and not offered[pick] then
@@ -790,6 +1021,8 @@ local USE = {
              text = 'Your heart is pounding. You could run forever.' },
     coke = { verb = 'Do a line', anim = nil, ms = 3000, fx = 'DrugsDrivingIn',
              text = 'You feel ten feet tall. Bring it on.' },
+    pills = { verb = 'Pop a couple of pills', anim = nil, ms = 2000, fx = 'DrugsMichaelAliensFightIn',
+             text = 'Warm and numb. The pain drains out of you.' },
 }
 
 local function wearOff()
@@ -836,6 +1069,17 @@ local function takeIt(item)
     end
     AnimpostfxPlay(u.fx, 3000, false)
     SetPedMotionBlur(me, true)
+    if item == 'pills' then
+        -- painkillers: you heal up slowly for a while
+        CreateThread(function()
+            for _ = 1, 20 do
+                local p = PlayerPedId()
+                if IsEntityDead(p) then break end
+                SetEntityHealth(p, math.min(GetEntityMaxHealth(p), GetEntityHealth(p) + 4))
+                Wait(3000)
+            end
+        end)
+    end
     if item == 'weed' then
         SetEntityHealth(me, math.min(GetEntityMaxHealth(me), GetEntityHealth(me) + 25))
     elseif item == 'meth' then
@@ -867,7 +1111,7 @@ function UseStash()
         if n > 0 then
             local u = USE[p.id]
             opts[#opts + 1] = { label = ('%s (%d)'):format(p.label, n), value = p.id,
-                description = u and (u.verb .. '. Or sell it: walk around with it and buyers find you (D-pad Left), fill a gang\'s order, or sell at a club party.')
+                description = u and (u.verb .. '. Or sell it: walk around with it and buyers find you (press X), fill a gang\'s order, or sell at a club party.')
                     or 'Take one out of the stash: no serial number, comes with a magazine.' }
         end
     end
@@ -878,7 +1122,7 @@ function UseStash()
         or { { label = 'Take one out', value = 'use' } }
     local what = GMC.choose(item:sub(1, 1):upper() .. item:sub(2), actions)
     if what == 'sell' then
-        say('Walk around on foot with it in your stash: people come up asking "You holding?" - press D-pad Left to sell. Gangs post orders on your phone (Clubs > Street gangs). At a club party, the club pays the best price.', 'inform')
+        say('Walk around on foot with it in your stash: people come up asking "You holding?" - press X to talk to them. Gangs post orders on your phone (Clubs > Street gangs). At a club party, the club pays the best price.', 'inform')
         return
     end
     if what ~= 'use' then return end
@@ -888,3 +1132,257 @@ function UseStash()
     if kind == 'gun' then say('You pull it out of the stash and check the clip. It\'s in your inventory.', 'success') return end
     takeIt(item)
 end
+
+
+-- ===========================================================================
+-- REGULAR CUSTOMERS (2026-12-06): they call, then come find you. Holding: they buy
+-- (more than strangers, at a better price). Dry: they're disappointed, and after a
+-- few times they find somebody else. (Server: gmc_turf:regular / regularMissed.)
+-- ===========================================================================
+local USUAL = { '"You around? I need my usual."', '"Yo, it\'s me. You holding? I\'m close."', '"Need to see you. Same as last time."',
+    '"You up? I got cash, come on."', '"Where you at? I\'m coming to you."' }
+local DRY = { '"You dry AGAIN? Man..."', '"Nothing? For real? Aight. I\'ll figure it out."', '"You keep doing me like this I\'m going somewhere else."' }
+local regularBusy = false
+
+local function regularSpot(from)
+    for _ = 1, 16 do
+        local ang = math.rad(math.random(0, 359))
+        local d = math.random(22, 38) + 0.0
+        local found, spot = GetSafeCoordForPed(from.x + math.cos(ang) * d, from.y + math.sin(ang) * d, from.z, true, 16)
+        if found and not GMC.crossesRoad(spot, from) then return spot end
+    end
+    return nil
+end
+
+RegisterNetEvent('gmc_turf:regular', function(r)
+    local me = PlayerPedId()
+    if regularBusy or W or lockedUp() or GMC.isMenuOpen() or IsEntityDead(me) or IsPedInAnyVehicle(me, false) or GetInteriorFromEntity(me) ~= 0
+        or GetPlayerWantedLevel(PlayerId()) > 0 then
+        TriggerServerEvent('gmc_turf:regularLater')
+        return
+    end
+    regularBusy = true
+    PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
+    GMC.notify(r.name .. ' (text)', USUAL[math.random(#USUAL)], 'inform', 8000)
+    if not hasStock() then
+        Wait(9000)
+        PlaySoundFrontend(-1, 'Text_Arrive_Tone', 'Phone_SoundSet_Default', true)
+        GMC.notify(r.name .. ' (text)', DRY[math.random(#DRY)], 'error', 8000)
+        local msg = lib.callback.await('gmc_turf:regularMissed', false, r.id, 'dry')
+        if msg then Wait(1500) say(msg, 'warning', 'Regulars') end
+        regularBusy = false
+        return
+    end
+    local spot = regularSpot(GetEntityCoords(me))
+    if not spot or not GMC.loadModel(r.model) then TriggerServerEvent('gmc_turf:regularLater') regularBusy = false return end
+    local ped = CreatePed(4, r.model, spot.x, spot.y, spot.z, 0.0, true, true)
+    SetModelAsNoLongerNeeded(r.model)
+    SetBlockingOfNonTemporaryEvents(ped, true)
+    regularOf[ped] = r
+    local blip = AddBlipForEntity(ped)
+    SetBlipSprite(blip, 480) SetBlipColour(blip, 2) SetBlipScale(blip, 0.7)
+    BeginTextCommandSetBlipName('STRING') AddTextComponentSubstringPlayerName(r.name) EndTextCommandSetBlipName(blip)
+    TaskGoToEntity(ped, PlayerPedId(), 60000, 1.3, 1.6, 0, 0)
+    local untilT = GetGameTimer() + 60000
+    while GetGameTimer() < untilT and DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true)
+        and #(GetEntityCoords(ped) - GetEntityCoords(PlayerPedId())) > 1.9 do Wait(300) end
+    local met = DoesEntityExist(ped) and not IsPedDeadOrDying(ped, true) and #(GetEntityCoords(ped) - GetEntityCoords(PlayerPedId())) <= 2.4
+    if met then
+        ClearPedTasks(ped)
+        TaskTurnPedToFaceEntity(ped, PlayerPedId(), -1)
+        local usual = nil
+        for _, p in ipairs(C.Product) do if p.id == r.usual then usual = p.label end end
+        GMC.notify(r.name, (usual and ('"Same as usual - %s. What you got?"'):format(usual) or '"What you got for me?"') .. '  (press X to sell)', 'inform', 9000)
+        local waitUntil = GetGameTimer() + 30000
+        while GetGameTimer() < waitUntil and DoesEntityExist(ped) and not offered[ped] do Wait(400) end
+        if not offered[ped] then
+            local msg = lib.callback.await('gmc_turf:regularMissed', false, r.id, 'ignored')
+            GMC.notify(r.name, '"So you just gonna leave me standing here? Aight."', 'error', 6000)
+            if msg then say(msg, 'warning', 'Regulars') end
+        end
+        -- wait out the sale if one is happening
+        local t2 = GetGameTimer() + 300000
+        while Dealing[ped] and GetGameTimer() < t2 do Wait(500) end
+    end
+    RemoveBlip(blip)
+    if DoesEntityExist(ped) then
+        SetBlockingOfNonTemporaryEvents(ped, false)
+        TaskWanderStandard(ped, 10.0, 10)
+        SetPedAsNoLongerNeeded(ped)
+    end
+    regularOf[ped] = nil
+    regularBusy = false
+end)
+
+-- /regulars: who buys from you
+RegisterCommand('regulars', function()
+    local list = lib.callback.await('gmc_turf:regulars', false) or {}
+    if #list == 0 then say('No regulars yet. Keep selling on the street - some buyers come back.', 'inform', 'Regulars') return end
+    local rows = {}
+    for _, r in ipairs(list) do
+        rows[#rows + 1] = { label = ('%s  -  loyalty %d/10'):format(r.name, r.loyalty), description = ('%d buys%s'):format(r.buys, r.usual and (', usually ' .. r.usual) or '') }
+    end
+    GMC.choose(('Your regulars (%d)'):format(#list), rows, 'Keep product on you. Every time one calls and you are dry, they lose patience.')
+end, false)
+
+-- ===========================================================================
+-- CONTROLLER: GUN AND STASH WHEEL (2026-12-06, user: "Left trigger should be to pull the gun
+-- and left button should be the inventory wheel or the stash wheel", "the right button to
+-- shoot and reload").
+--  * LT with no gun out: pulls your gun (the last one you had, or the first in your pockets).
+--    Hold LT to aim like always. A quick tap of LT with the gun out puts it away.
+--  * LB (hold): the wheel - every gun you carry and everything in your stash (drugs, pills,
+--    guns). Push the left stick at what you want, let go of LB to take it.
+--  * RT: shoot (GTA's own). RB: reload.
+-- Keyboard: right mouse = LT, X = the wheel, R = reload (ox_inventory).
+-- ===========================================================================
+local lastGun = nil
+local function armedNow()
+    local w = GetSelectedPedWeapon(PlayerPedId())
+    return w ~= `WEAPON_UNARMED` and w ~= 0
+end
+local function myGuns()
+    local out = {}
+    local ok, inv = pcall(function() return exports.ox_inventory:GetPlayerItems() end)
+    for _, it in pairs(ok and inv or {}) do
+        if type(it) == 'table' and it.name and it.name:sub(1, 7) == 'WEAPON_' then out[#out + 1] = { name = it.name, label = it.label or it.name, slot = it.slot } end
+    end
+    table.sort(out, function(a, b) return a.slot < b.slot end)
+    return out
+end
+local function holster()
+    local ok, cur = pcall(function() return exports.ox_inventory:getCurrentWeapon() end)
+    if ok and cur then lastGun = cur.name end
+    TriggerEvent('ox_inventory:disarm')
+end
+local function drawGun(name)
+    local guns = myGuns()
+    if #guns == 0 then return false end
+    local pick = guns[1]
+    for _, g in ipairs(guns) do if g.name == (name or lastGun) then pick = g break end end
+    lastGun = pick.name
+    exports.ox_inventory:useSlot(pick.slot)
+    return true
+end
+local function useStashItem(item)
+    local ok, kind = lib.callback.await('gmc_turf:useStash', false, item)
+    if not ok then say(kind or 'Not now.', 'error') return end
+    if kind == 'gun' then say('You pull it out of the stash and check the clip. It\'s in your pockets.', 'success') return end
+    takeIt(item)
+    refresh()
+end
+
+local function openWheel(isHeld)
+    refresh()
+    local items = {}
+    for _, g in ipairs(myGuns()) do items[#items + 1] = { label = g.label, kind = 'gun', name = g.name } end
+    for _, p in ipairs(C.Product) do
+        local n = S and S.stock and S.stock[p.id] or 0
+        if n > 0 then items[#items + 1] = { label = ('%s (%d)'):format(p.label, n), kind = USE[p.id] and 'drug' or 'stashgun', item = p.id } end
+    end
+    if armedNow() then items[#items + 1] = { label = 'Put it away', kind = 'away' } end
+    if #items == 0 then GMC.notify('Stash', 'Nothing on you and nothing in the stash.', 'inform') return end
+    local sel, n = nil, #items
+    while isHeld() do
+        DisableControlAction(0, 30, true) DisableControlAction(0, 31, true) -- don't walk
+        DisableControlAction(0, 24, true) DisableControlAction(0, 25, true) DisableControlAction(0, 37, true)
+        DisableControlAction(0, 1, true) DisableControlAction(0, 2, true)
+        local sx, sy = GetDisabledControlNormal(0, 30), GetDisabledControlNormal(0, 31)
+        if math.abs(sx) + math.abs(sy) > 0.5 then
+            local a = (math.deg(math.atan(sx, -sy)) + 360) % 360
+            sel = math.floor((a + 180 / n) / (360 / n)) % n + 1
+        end
+        local cx, cy = 0.5, 0.5
+        DrawRect(cx, cy, 0.42, 0.62, 0, 0, 0, 110)
+        for i, it in ipairs(items) do
+            local ang = math.rad((i - 1) * 360 / n)
+            local x, y = cx + math.sin(ang) * 0.15, cy - math.cos(ang) * 0.24
+            local on = i == sel
+            DrawRect(x, y, 0.105, 0.045, on and 230 or 25, on and 170 or 25, on and 40 or 25, on and 230 or 200)
+            SetTextFont(4) SetTextScale(0.0, 0.34) SetTextCentre(true) SetTextOutline() SetTextColour(255, 255, 255, 255)
+            BeginTextCommandDisplayText('STRING') AddTextComponentSubstringPlayerName(it.label) EndTextCommandDisplayText(x, y - 0.013)
+        end
+        SetTextFont(4) SetTextScale(0.0, 0.36) SetTextCentre(true) SetTextOutline()
+        BeginTextCommandDisplayText('STRING')
+        AddTextComponentSubstringPlayerName(sel and items[sel].label or 'Push the stick, let go of LB')
+        EndTextCommandDisplayText(cx, cy - 0.015)
+        Wait(0)
+    end
+    local it = sel and items[sel]
+    if not it then return end
+    if it.kind == 'gun' then drawGun(it.name)
+    elseif it.kind == 'away' then holster()
+    else
+        if IsPedInAnyVehicle(PlayerPedId(), false) and it.kind == 'drug' then say('Not while you\'re driving.', 'error') return end
+        useStashItem(it.item)
+    end
+end
+
+local lbDown = false
+RegisterCommand('+gmc_wheel', function()
+    if GMC.isMenuOpen() or IsPauseMenuActive() or IsEntityDead(PlayerPedId()) or lbDown then return end
+    lbDown = true
+    CreateThread(function() openWheel(function() return lbDown end) end)
+end, false)
+RegisterCommand('-gmc_wheel', function() lbDown = false end, false)
+RegisterKeyMapping('+gmc_wheel', 'Stash wheel (hold)', 'keyboard', 'X')
+-- (2026-12-06, user: "the left button should open up the stash wheel") LB is read straight
+-- from the game: it is GTA's own weapon-wheel button (control 37), which stays switched off
+-- for GTA so it only ever opens the stash wheel
+RegisterCommand('+gmc_wheel_pad', function() end, false)
+RegisterCommand('-gmc_wheel_pad', function() end, false)
+CreateThread(function()
+    while true do
+        Wait(0)
+        DisableControlAction(0, 37, true)
+        -- (2026-12-06, user: "one button is doing two different things") on foot only: in a
+        -- vehicle LB is GTA's radio wheel and stays that
+        if not lbDown and IsDisabledControlJustPressed(0, 37) and not GMC.isMenuOpen() and not IsPauseMenuActive()
+            and not IsEntityDead(PlayerPedId()) and not IsPedInAnyVehicle(PlayerPedId(), false) then
+            lbDown = true
+            print('[gmc_turf] stash wheel opened (LB)')
+            CreateThread(function()
+                openWheel(function() return IsDisabledControlPressed(0, 37) end)
+                lbDown = false
+            end)
+        end
+    end
+end)
+
+RegisterCommand('+gmc_reload', function()
+    if not armedNow() or GMC.isMenuOpen() then return end
+    ExecuteCommand('+reloadweapon')
+    SetTimeout(100, function() ExecuteCommand('-reloadweapon') end)
+end, false)
+RegisterCommand('-gmc_reload', function() end, false)
+RegisterCommand('+gmc_reload_pad', function() end, false) -- (2026-12-06) RB is read from the game below
+RegisterCommand('-gmc_reload_pad', function() end, false)
+RegisterKeyMapping('+gmc_reload_pad', 'Reload - controller', 'PAD_DIGITALBUTTONANY', 'R1_INDEX')
+
+-- LT: pull the gun / quick tap puts it away. GTA's weapon wheel (LB) and cover (RB, with a
+-- gun out) are kept out of the way.
+CreateThread(function()
+    local ltAt, wasArmed = 0, false
+    while true do
+        DisableControlAction(0, 37, true)
+        local me = PlayerPedId()
+        local armed = armedNow()
+        if armed then
+            DisableControlAction(0, 44, true)
+            -- RB with a gun out, on foot: reload (read straight from the game - it's GTA's cover button)
+            if not IsPedInAnyVehicle(me, false) and not IsUsingKeyboard(0) and IsDisabledControlJustPressed(0, 44) then ExecuteCommand('+gmc_reload') end
+        end
+        if not IsPedInAnyVehicle(me, false) and not IsEntityDead(me) and not GMC.isMenuOpen() and not lbDown then
+            -- LT only pulls the gun (and then aims, as in GTA). The quick-tap holster is gone: it
+            -- put the gun away on quick aims. Put it away from the stash wheel (LB).
+            if IsControlJustPressed(0, 25) and not armed then drawGun() end
+        end
+        -- (2026-12-06, user: "if the right trigger is the gas, how can I shoot on my motorcycle?")
+        -- GTA's drive-by: hold LB to aim, RB to shoot. Holding LB with no gun out pulls yours
+        if IsPedInAnyVehicle(me, false) and not IsEntityDead(me) and not GMC.isMenuOpen() and not armed
+            and IsControlJustPressed(0, 68) then
+            if drawGun() then print('[gmc_turf] drive-by: pulled a gun (LB)') end
+        end
+        Wait(0)
+    end
+end)

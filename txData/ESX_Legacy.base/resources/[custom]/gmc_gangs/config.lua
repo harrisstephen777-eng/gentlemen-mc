@@ -1,5 +1,5 @@
 Config = {}
-Config.ActionKey = 51 -- E / D-pad Right
+Config.ActionKey = 51 -- E / A
 
 -- The street gangs of South Los Santos (all original to this server). Each
 -- holds a neighborhood. They don't cook or smuggle - they buy their drugs and
@@ -13,7 +13,9 @@ Config.Gangs = {
       models = { `g_m_y_famca_01`, `g_m_y_famdnf_01`, `g_m_y_famfor_01` }, boss = 'Big Moe', likes = { 'weed', 'pistol' } },
     { id = 'lobos',    name = 'Rancho Lobos',        hood = 'Rancho',            center = vector3(480.0, -2050.0, 30.0),  radius = 120.0, colour = 5, -- moved south 2026-12-05 (was 130 m from the Iron Saints); measured: RANCHO
       models = { `g_m_y_mexgoon_01`, `g_m_y_mexgoon_02`, `g_m_y_mexgoon_03` }, boss = 'Chuy', likes = { 'meth', 'smg' } },
-    { id = 'reapers',  name = 'Cypress Reapers',     hood = 'Cypress Flats',     center = vector3(850.0, -2170.0, 30.0),  radius = 120.0, colour = 1,
+    -- 2026-12-06 (user: "gang territory should be somewhere they can make money and live"): out of the
+    -- Cypress Flats warehouses into Strawberry - houses, corner stores, the strip. Centre = the game's zone map (STRAW)
+    { id = 'reapers',  name = 'Strawberry Reapers',  hood = 'Strawberry',        center = vector3(44.0, -1328.0, 29.3),   radius = 120.0, colour = 1,
       models = { `g_m_y_salvagoon_01`, `g_m_y_salvagoon_02`, `g_m_y_salvagoon_03` }, boss = 'Ghost', likes = { 'meth', 'smg' } },
     { id = 'hermanos', name = 'El Burro Hermanos',   hood = 'El Burro Heights',  center = vector3(1340.0, -1640.0, 52.0), radius = 120.0, colour = 47,
       models = { `g_m_y_azteca_01`, `g_m_m_mexboss_02`, `g_m_y_mexgoon_02` }, boss = 'Tío Rafa', likes = { 'coke', 'weed' } },
@@ -117,6 +119,7 @@ Config.Sneak = {
 -- A crew's home block only falls when the crew does.
 Config.Turf = {
     cell = 80.0,                     -- one block, in metres
+    maxReach = 420.0,                -- (2026-12-06) a crew's blocks stay this close to home (clubhouse / hood)
     startRadius = 1,                 -- blocks each way from home at the start (1 = 3x3)
     growEveryMin = 6,                -- every this many real minutes each crew may grow
     growBase = 0.10, growViolence = 0.45, -- chance to grow = base + violence x this
@@ -163,4 +166,36 @@ Config.Corner = {
     },
     drugs = { 'weed', 'meth', 'coke' },
     lots = { 1, 5, 10 },
+}
+
+-- CLASHES (2026-12-06): crews don't just take blocks off each other in the background any
+-- more. Everybody hears about it BEFORE it happens, the side being hit calls its allies,
+-- and the fight really happens on the block. No club, or nobody's ally? Help either side
+-- and they remember it.
+Config.Clash = {
+    warn = 180,          -- seconds of warning before it kicks off
+    lasts = 240,         -- seconds the fight goes on
+    perSide = 5,         -- fighters on each side at a time (while you're there)
+    maxSpawn = 12,       -- most fighters each side brings in total
+    range = 220.0,       -- the fight shows up when you're this close
+    favorPerKill = 3, favorWin = 5, favorMax = 20,   -- standing you earn with the side you helped
+}
+
+-- GANG RANKS AND BOSSES (2026-12-06, user: "Players should be able to climb the ranks in the
+-- gangs and become boss... recruit members to take over the gang mutiny style").
+-- Your rank in your set comes from your standing with them (0-100).
+Config.GangRanks = {
+    { rep = 0,  title = 'Youngin' },
+    { rep = 20, title = 'Soldier' },
+    { rep = 40, title = 'Hitter' },      -- can start turning people for a mutiny
+    { rep = 65, title = 'Lieutenant' },  -- can step up when the gang has no boss
+    { rep = 85, title = 'Right hand' },
+}
+Config.Mutiny = {
+    minRank = 3, stepUpRank = 4,       -- index into GangRanks
+    turnEvery = 45,                     -- real seconds between tries
+    turnChance = 0.35,                  -- + rep / 200
+    exposeChance = 0.12,                -- the boss hears about it: -20 standing, start over
+    playerBacker = 3,                   -- a real player backing you counts as this many soldiers
+    bossCutPerMember = 40,              -- dirty money a day for the boss, per member
 }

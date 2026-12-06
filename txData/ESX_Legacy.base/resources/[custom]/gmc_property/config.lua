@@ -1,6 +1,6 @@
 Config = {}
 
-Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+Config.ActionKey = 51 -- E on keyboard, A on controller
 
 -- PUBLIC GARAGES: ride/drive up and press G to park; walk up and press G to take a vehicle out.
 Config.Garages = {
@@ -30,12 +30,18 @@ Config.Valet = {
 -- HOUSES: walk up to the door. Every house comes with a stash and a garage at the door.
 -- All use the same studio-apartment interior (each house is its own private copy).
 Config.Houses = {
-    { id = 'integrity',  label = 'Integrity Way Apartment',    door = vector3(-47.52, -585.86, 37.95),  price = 20000 },
+    -- (2026-12-06) three of these buildings have the real GTA Online high-end apartment
+    -- upstairs (bob74_ipl): 'inside' is that apartment (bob74's coordinates; the floor is
+    -- checked in game every time you walk in, else you get the studio).
+    { id = 'integrity',  label = 'Integrity Way Apartment',    door = vector3(-47.52, -585.86, 37.95),  price = 20000,
+      inside = vector3(-35.31277, -580.4199, 88.71221), desc = '4 Integrity Way, Apt 30 - high-end, city view.' },
     { id = 'weazel',     label = 'Weazel Plaza Apartment',     door = vector3(-914.38, -455.19, 39.6),  price = 22000 },
-    { id = 'richards',   label = 'Richards Majestic Apartment', door = vector3(-936.36, -378.6, 38.96), price = 24000 },
-    { id = 'delperro',   label = 'Del Perro Heights Apartment', door = vector3(-1447.06, -537.84, 34.74), price = 28000 },
+    { id = 'richards',   label = 'Richards Majestic Apartment', door = vector3(-936.36, -378.6, 38.96), price = 24000,
+      inside = vector3(-915.811, -379.432, 113.6748), desc = 'Richards Majestic, Apt 2 - high-end.' },
+    { id = 'delperro',   label = 'Del Perro Heights Apartment', door = vector3(-1447.06, -537.84, 34.74), price = 28000,
+      inside = vector3(-1477.14, -538.7499, 55.5264), desc = 'Del Perro Heights, Apt 7 - high-end, ocean view.' },
 }
-Config.MaxHouses = 1
+Config.MaxHouses = 4 -- own as many as are listed, like GTA (user 2026-12-06)
 Config.Interior = { enter = vector4(261.46, -998.82, -99.0, 0.0), menuRadius = 3.0 }
 Config.Stash = { slots = 40, weight = 150000 }
 

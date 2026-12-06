@@ -1,5 +1,5 @@
 Config = {}
-Config.ActionKey = 51 -- E / D-pad Right
+Config.ActionKey = 51 -- E / A
 
 -- Where the product comes from: a cartel in another city (original to this server).
 Config.Cartel = {

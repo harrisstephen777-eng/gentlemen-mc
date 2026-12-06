@@ -316,7 +316,125 @@ end)
 exports('Shelf', function() return turf.stock end)
 
 -- ------------------------------------------------------------------ selling
-lib.callback.register('gmc_turf:streetSell', function(src, item, copId, zone)
+-- REGULAR CUSTOMERS (2026-12-06, user: "the more I sell drugs the more I have regular customers,
+-- and when I don't have any drugs to sell them they are less likely to keep coming").
+-- A buyer you've sold to can become a regular. Regulars call you and come to you, buy more
+-- and pay a little more. Each time one calls and you're dry, their loyalty drops; at 0 they
+-- find somebody else. The more regulars you have, the more often somebody calls.
+local REG_MAX, REG_LOYAL_MAX = 14, 10
+local regulars = {}   -- identifier -> { [id] = row }
+local nextCall = {}   -- src -> os.time()
+local STREET_NAMES = { 'Lil Dre', 'Tasha', 'Smoke', 'Big Mike', 'Nina', 'Juice', 'Tweak', 'Rico', 'Shay', 'Dollar', 'Peanut', 'Keisha',
+    'Cuz', 'Slim', 'Bones', 'Trina', 'Moose', 'Lefty', 'Candy', 'Pops' }
+MySQL.ready(function()
+    MySQL.query.await([[CREATE TABLE IF NOT EXISTS gmc_turf_regulars (
+        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+        identifier VARCHAR(60) NOT NULL,
+        name VARCHAR(40) NOT NULL,
+        model BIGINT NOT NULL,
+        loyalty INT NOT NULL DEFAULT 3,
+        buys INT NOT NULL DEFAULT 0,
+        usual VARCHAR(20) NULL,
+        INDEX (identifier)
+    )]])
+end)
+local function regsOf(identifier)
+    if not regulars[identifier] then
+        local t = {}
+        for _, r in ipairs(MySQL.query.await('SELECT * FROM gmc_turf_regulars WHERE identifier = ?', { identifier }) or {}) do t[r.id] = r end
+        regulars[identifier] = t
+    end
+    return regulars[identifier]
+end
+local function regCount(identifier) local n = 0 for _ in pairs(regsOf(identifier)) do n = n + 1 end return n end
+local function regSave(r)
+    MySQL.update('UPDATE gmc_turf_regulars SET loyalty = ?, buys = ?, usual = ? WHERE id = ?', { r.loyalty, r.buys, r.usual, r.id })
+end
+local function regDrop(identifier, r)
+    regsOf(identifier)[r.id] = nil
+    MySQL.update('DELETE FROM gmc_turf_regulars WHERE id = ?', { r.id })
+end
+-- after a street sale: a regular comes back happier; a stranger may become one
+local function regAfterSale(identifier, buyer, item)
+    if type(buyer) ~= 'table' then return nil end
+    local list = regsOf(identifier)
+    local r = buyer.regular and list[tonumber(buyer.regular)]
+    if r then
+        r.loyalty = math.min(REG_LOYAL_MAX, r.loyalty + 1)
+        r.buys = r.buys + 1
+        r.usual = item
+        regSave(r)
+        return nil
+    end
+    local n = regCount(identifier)
+    if n >= REG_MAX or math.random() > 0.35 then return nil end
+    local name = type(buyer.name) == 'string' and buyer.name ~= 'them' and buyer.name:sub(1, 40) or STREET_NAMES[math.random(#STREET_NAMES)]
+    local model = math.floor(tonumber(buyer.model) or 0)
+    if model == 0 then return nil end
+    local id = MySQL.insert.await('INSERT INTO gmc_turf_regulars (identifier, name, model, loyalty, buys, usual) VALUES (?, ?, ?, 3, 1, ?)',
+        { identifier, name, model, item })
+    if not id then return nil end
+    list[id] = { id = id, identifier = identifier, name = name, model = model, loyalty = 3, buys = 1, usual = item }
+    return ('%s liked it. "Save my number." %s is a regular now (%d regulars).'):format(name, name, n + 1)
+end
+
+-- a regular is calling: pick who (the more loyal, the more they call)
+CreateThread(function()
+    while true do
+        Wait(30000)
+        local t = os.time()
+        for _, src in ipairs(GetPlayers()) do
+            src = tonumber(src)
+            local x = xp(src)
+            if x then
+                local list = regsOf(x.identifier)
+                local n = regCount(x.identifier)
+                if n > 0 then
+                    if not nextCall[src] then nextCall[src] = t + math.random(120, 300) end
+                    if t >= nextCall[src] then
+                        -- 14 regulars: about every 2.5 min; 1 regular: about every 9 min
+                        nextCall[src] = t + math.max(150, 560 - n * 30) + math.random(0, 120)
+                        local total = 0
+                        for _, r in pairs(list) do total = total + r.loyalty end
+                        local roll, pick = math.random() * total, nil
+                        for _, r in pairs(list) do roll = roll - r.loyalty if roll <= 0 then pick = r break end end
+                        pick = pick or next(list) and list[next(list)]
+                        if pick then
+                            TriggerClientEvent('gmc_turf:regular', src, { id = pick.id, name = pick.name, model = pick.model, loyalty = pick.loyalty, usual = pick.usual })
+                        end
+                    end
+                end
+            end
+        end
+    end
+end)
+-- busy right now (in a fight, in a car...): they try again in a minute or two, no harm done
+RegisterNetEvent('gmc_turf:regularLater', function() nextCall[source] = os.time() + math.random(60, 150) end)
+-- you were dry (or never met them): loyalty drops; at 0 they're gone
+lib.callback.register('gmc_turf:regularMissed', function(src, id, why)
+    local x = xp(src)
+    if not x then return nil end
+    local r = regsOf(x.identifier)[tonumber(id)]
+    if not r then return nil end
+    r.loyalty = r.loyalty - (why == 'dry' and 2 or 1)
+    if r.loyalty <= 0 then
+        regDrop(x.identifier, r)
+        return ('%s found a new plug. Lost a regular (%d left).'):format(r.name, regCount(x.identifier))
+    end
+    regSave(r)
+    return ('%s is losing patience with you (loyalty %d/%d).'):format(r.name, r.loyalty, REG_LOYAL_MAX)
+end)
+lib.callback.register('gmc_turf:regulars', function(src)
+    local x = xp(src)
+    if not x then return {} end
+    local out = {}
+    for _, r in pairs(regsOf(x.identifier)) do out[#out + 1] = { name = r.name, loyalty = r.loyalty, buys = r.buys, usual = r.usual } end
+    table.sort(out, function(a, b) return a.loyalty > b.loyalty end)
+    return out
+end)
+AddEventHandler('playerDropped', function() nextCall[source] = nil end)
+
+lib.callback.register('gmc_turf:streetSell', function(src, item, copId, zone, buyer)
     local xPlayer = xp(src)
     local p = PRODUCT[item]
     if not xPlayer or not p then return { result = 'none' } end
@@ -331,9 +449,14 @@ lib.callback.register('gmc_turf:streetSell', function(src, item, copId, zone)
         print(('[gmc_turf] %s sold to undercover cop %s (%s), lost %d'):format(GetPlayerName(src), copId, item, have))
         return { result = 'undercover', lost = have, label = p.label }
     end
-    if math.random() < (club and 0.15 or C.RefuseChance) then return { result = 'refuse' } end
-    local qty = math.random(1, math.min(C.MaxPerSale, have))
+    local isRegular = not club and type(buyer) == 'table' and buyer.regular and regsOf(xPlayer.identifier)[tonumber(buyer.regular)]
+    if not isRegular and math.random() < (club and 0.15 or C.RefuseChance) then return { result = 'refuse' } end
+    -- regulars buy more and pay a little more
+    local hi = math.min(C.MaxPerSale + (isRegular and 2 or 0), have)
+    local qty = math.random(math.min(isRegular and 2 or 1, hi), hi) -- (2026-12-06 fix: a regular when you hold just 1)
+    qty = math.min(qty, have)
     local each = club and p.mc or math.random(p.street[1], p.street[2])
+    if isRegular then each = math.floor(each * 1.15) end
     local t = now()
     if not club and (t.hour >= 20 or t.hour < 5) then each = math.floor(each * 1.15) end -- night pays more
     local total = each * qty
@@ -346,7 +469,8 @@ lib.callback.register('gmc_turf:streetSell', function(src, item, copId, zone)
         local ok, t = pcall(function() return exports.gmc_gangs:TurfSale(src, item, qty, zone) end)
         if ok and t then turfNote = t.text end
     end
-    return { result = 'sold', qty = qty, total = total, label = p.label, unit = p.unit, club = club and club.name, turf = turfNote }
+    local regNote = not club and regAfterSale(xPlayer.identifier, buyer, item) or nil
+    return { result = 'sold', qty = qty, total = total, label = p.label, unit = p.unit, club = club and club.name, turf = turfNote, regular = regNote }
 end)
 
 -- a club buys in bulk at its party
@@ -643,6 +767,87 @@ local function clubCap(id)
     return ok and n or CW.maxMembers
 end
 
+-- ===========================================================================
+-- CLUB LIFE (2026-12-06, user rule for EVERY club): a club needs 5 members to throw
+-- parties. Members quit when the club isn't active (parties, rides, robberies) or
+-- doesn't fit them, and some of them go prospect for another club.
+-- ===========================================================================
+local function publishMembers()
+    local m = {}
+    for id, wc in pairs(W.clubs) do m[id] = (W.wiped and W.wiped[id]) and 0 or (wc.members or 0) end
+    GlobalState.gmcClubMembers = m
+end
+
+local function newsSay(text)
+    pcall(function() exports.gmc_gangs:AddNews(text) end)
+end
+
+function clubChurn(day)
+    local ids = {}
+    for id in pairs(W.clubs) do if not (W.wiped and W.wiped[id]) then ids[#ids + 1] = id end end
+    for _, id in ipairs(ids) do
+        local wc = W.clubs[id]
+        local m = wc.members or 0
+        -- how active they are: a club with 5+ throws its weekly party and rides most days
+        local partied = m >= 5
+        wc.rodeDays = (math.random() < (partied and 0.75 or 0.35)) and 0 or ((wc.rodeDays or 0) + 1)
+        local q = 0.008
+        if not partied then q = q + 0.05 end              -- no parties, no money, no fun
+        if (wc.rodeDays or 0) >= 3 then q = q + 0.02 end   -- they stopped riding together
+        if wc.stance == 'enemy' then q = q + 0.006 end     -- pressure from the dominant club
+        local quit = 0
+        for _ = 1, m do if math.random() < q then quit = quit + 1 end end
+        quit = math.min(quit, math.max(0, m - 1))
+        if quit > 0 then
+            wc.members = m - quit
+            local moved, to = 0, nil
+            for _ = 1, quit do
+                if math.random() < 0.4 and #ids > 1 then
+                    local other = ids[math.random(#ids)]
+                    if other ~= id and W.clubs[other].members < clubCap(other) then
+                        W.clubs[other].members = W.clubs[other].members + 1
+                        moved, to = moved + 1, other
+                    end
+                end
+            end
+            local name = CLUB[id] and CLUB[id].name or id
+            if moved > 0 and to then
+                newsSay(('%d %s turned in their patches. %s went to prospect for the %s.'):format(quit, name, moved == 1 and 'One of them' or (moved .. ' of them'), CLUB[to] and CLUB[to].name or to))
+            elseif quit >= 2 then
+                newsSay(('%d members walked away from the %s.'):format(quit, name))
+            end
+            print(('[gmc_turf] club life: %s lost %d (%d switched), %d left'):format(id, quit, moved, wc.members))
+        end
+    end
+    publishMembers()
+end
+
+exports('ClubIds', function()
+    local out = {}
+    for id in pairs(W.clubs) do if not (W.wiped and W.wiped[id]) then out[#out + 1] = { id = id, name = CLUB[id] and CLUB[id].name or id, members = W.clubs[id].members } end end
+    return out
+end)
+-- a member walks away from an NPC club (to ride with somebody else). Returns the club name.
+exports('TakeClubMember', function(id)
+    local wc = W.clubs[id]
+    if not wc or (W.wiped and W.wiped[id]) or (wc.members or 0) <= 6 then return false end
+    wc.members = wc.members - 1
+    publishMembers()
+    return CLUB[id] and CLUB[id].name or id
+end)
+exports('AddClubMember', function(id)
+    local wc = W.clubs[id]
+    if not wc or (W.wiped and W.wiped[id]) or wc.members >= clubCap(id) then return false end
+    wc.members = wc.members + 1
+    publishMembers()
+    return CLUB[id] and CLUB[id].name or id
+end)
+
+CreateThread(function()
+    while not W do Wait(1000) end
+    publishMembers()
+end)
+
 local function dailyTick(day)
     -- clubs grow (or don't)
     for id, wc in pairs(W.clubs) do
@@ -653,6 +858,7 @@ local function dailyTick(day)
             wc.members = math.min(clubCap(id), wc.members + n)
         end
     end
+    clubChurn(day)
     if turf.kind == 'npc' then
         if not W.wiped[HOME.id] then
             local n = (turf.members or 0) + CW.homeRecover
@@ -1017,9 +1223,12 @@ CreateThread(function()
 end)
 
 lib.callback.register('gmc_turf:clubSides', function()
-    local out = { dominant = turf and dominantKey() or nil, stance = {}, feuds = {}, fights = {} }
+    local out = { dominant = turf and dominantKey() or nil, stance = {}, feuds = {}, fights = {}, gangs = {} }
     for _, c in ipairs(C.Clubs) do
         out.stance[c.id] = stanceOf(c.id)
+        -- gangs that ride with this club come to its parties (2026-12-06)
+        local okG, gl = pcall(function() return exports.gmc_gangs:GangAllies(c.id) end)
+        out.gangs[c.id] = okG and gl or {}
         local fl = {}
         for k in pairs(feudsOf(c.id)) do fl[#fl + 1] = k end
         out.feuds[c.id] = fl
@@ -1061,7 +1270,7 @@ lib.callback.register('gmc_turf:useStash', function(src, item)
         if not exports.ox_inventory:CanCarryItem(src, gun, 1) then return false, 'You can\'t carry that.' end
         addStock(x.identifier, item, -1)
         exports.ox_inventory:AddItem(src, gun, 1, { registered = false })
-        local ammo = item == 'smg' and 'ammo-9' or 'ammo-9'
+        local ammo = item == 'smg' and 'ammo-45' or 'ammo-9' -- the micro SMG takes .45 (2026-12-06 fix)
         exports.ox_inventory:AddItem(src, ammo, 24)
         lastUse[src] = os.clock()
         return true, 'gun'
@@ -1070,3 +1279,6 @@ lib.callback.register('gmc_turf:useStash', function(src, item)
     lastUse[src] = os.clock()
     return true, 'drug'
 end)
+
+-- businesses you own (gmc_property) put product into your stash
+exports('AddStock', function(identifier, item, n) if PRODUCT[item] then addStock(identifier, item, n) end end)

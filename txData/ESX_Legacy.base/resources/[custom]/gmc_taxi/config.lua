@@ -19,4 +19,5 @@ Config.Places = {
     { label = 'City Hall / Job Center', coords = vector3(-540.5, -209.5, 37.65) },
     { label = 'Paint & Spray (La Mesa)', coords = vector3(731.8, -1088.8, 22.2) },
     { label = 'Pillbox Hill Medical', coords = vector3(298.6, -584.5, 43.26) },
+    { label = 'Bolingbroke Penitentiary (front gate)', coords = vector3(1846.0, 2585.8, 45.67) }, -- gmc_law release spot
 }

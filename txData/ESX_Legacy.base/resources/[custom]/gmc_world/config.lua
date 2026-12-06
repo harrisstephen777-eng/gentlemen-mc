@@ -1,6 +1,6 @@
 Config = {}
 
-Config.ActionKey = 51 -- E on keyboard, D-pad Right on controller
+Config.ActionKey = 51 -- E on keyboard, A on controller
 Config.TalkRange = 2.2
 
 -- Places people can point you to ("Ask for directions")

@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}canvas{display:block}</style>
+</head><body>
+<canvas id="c" width="512" height="512"></canvas>
+<script>
+// The player's own club cut (2026-12-06): club name on the top rocker, the center patch
+// they picked at the Patch Maker, MC box and LOS SANTOS, painted on the spare cut texture
+// (torso 158 colour 1). Same layout as the Steel Pilgrims cut (back panel = left side).
+const q = new URLSearchParams(location.search);
+const NAME = (q.get('name') || 'MY CLUB').toUpperCase();
+const PATCH = q.get('patch') || 'Lion';
+const COL = '#' + (q.get('col') || 'e6e6e6');
+const INK = '#' + (q.get('ink') || '0f0f0f');
+const CX = 105, TOP = 233, EMB = 303, BOT = 383, WIDTH = 170;
+const FONT = 'Impact, "Arial Black", sans-serif';
+const SYMBOL = {
+  'Winged Skull': '\u{1F480}', 'Grim Reaper': '☠️', 'Eagle': '\u{1F985}', 'Wolf Head': '\u{1F43A}',
+  'Ace of Spades': '♠', 'Rattlesnake': '\u{1F40D}', 'Flaming Wheel': '\u{1F525}', 'Crow': '\u{1F426}',
+  'Lion': '\u{1F981}', 'Bulldog': '\u{1F436}', 'Piston & Wrenches': '\u{1F527}', 'Iron Horse': '\u{1F40E}',
+};
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+
+function arcText(text, cx, cy, radius, size, up) {
+  g.font = size + 'px ' + FONT; g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const widths = [...text].map(ch => g.measureText(ch).width);
+  const total = widths.reduce((a, b) => a + b, 0) + 1.5 * (text.length - 1);
+  let ang = -total / radius / 2;
+  [...text].forEach((ch, i) => {
+    const a = ang + (widths[i] / 2) / radius;
+    const x = cx + radius * Math.sin(a);
+    const y = up ? cy - radius * Math.cos(a) : cy + radius * Math.cos(a);
+    g.save(); g.translate(x, y); g.rotate(up ? a : -a); g.fillText(ch, 0, 1); g.restore();
+    ang += (widths[i] + 1.5) / radius;
+  });
+}
+
+function rocker(text, y, up) {
+  const radius = WIDTH * 1.25, cy = up ? y + radius : y - radius, half = WIDTH / 2 / radius;
+  const mid = up ? -Math.PI / 2 : Math.PI / 2;
+  g.lineCap = 'butt';
+  g.strokeStyle = INK; g.lineWidth = 36; g.beginPath(); g.arc(CX, cy, radius, mid - half, mid + half); g.stroke();
+  g.strokeStyle = COL; g.lineWidth = 30; g.beginPath(); g.arc(CX, cy, radius, mid - half + 0.01, mid + half - 0.01); g.stroke();
+  let size = 24;
+  g.font = size + 'px ' + FONT;
+  while (g.measureText(text).width > WIDTH * 0.9 && size > 12) { size--; g.font = size + 'px ' + FONT; }
+  arcText(text, CX, cy, radius, size, up);
+}
+
+// the picked symbol, printed two-tone in the club's colours like a sewn patch.
+// (2026-12-06, user: "there is no center patch on the back of my vest") the symbol is a
+// solid ink silhouette with only its brightest parts in the patch colour, so it always
+// stands out from the patch circle (a fixed brightness cut left the Lion all patch colour).
+function emblem() {
+  const r = 56;
+  g.fillStyle = INK; g.beginPath(); g.arc(CX, EMB, r + 5, 0, Math.PI * 2); g.fill();
+  g.fillStyle = COL; g.beginPath(); g.arc(CX, EMB, r, 0, Math.PI * 2); g.fill();
+  if (PATCH === 'Lion') { lionHead(CX, EMB + 1, 2 * r - 8); return; }
+  const s = document.createElement('canvas'); s.width = s.height = 128;
+  const sg = s.getContext('2d');
+  sg.textAlign = 'center'; sg.textBaseline = 'middle';
+  sg.font = '96px "Segoe UI Emoji", "Segoe UI Symbol", sans-serif';
+  sg.fillStyle = '#000';
+  sg.fillText(SYMBOL[PATCH] || '★', 64, 72);
+  const img = sg.getImageData(0, 0, 128, 128), px = img.data;
+  const ink = hex(INK), col = hex(COL);
+  const lums = [];
+  for (let i = 0; i < px.length; i += 4) if (px[i + 3] >= 40) lums.push((0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]) / 255);
+  lums.sort((a, b) => a - b);
+  const cut = lums.length ? lums[Math.floor(lums.length * 0.8)] : 1; // top 20% brightest = highlights
+  let drawn = 0;
+  for (let i = 0; i < px.length; i += 4) {
+    if (px[i + 3] < 40) { px[i + 3] = 0; continue; }
+    drawn++;
+    const lum = (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]) / 255;
+    const c = lum > cut && cut < 0.99 ? col : ink;
+    px[i] = c[0]; px[i + 1] = c[1]; px[i + 2] = c[2]; px[i + 3] = 255;
+  }
+  if (drawn > 200) {
+    sg.putImageData(img, 0, 0);
+    g.drawImage(s, CX - 52, EMB - 54, 104, 104);
+  } else { // no symbol font: the patch's name in the middle
+    g.fillStyle = INK; g.textAlign = 'center'; g.textBaseline = 'middle';
+    let size = 24; g.font = size + 'px ' + FONT;
+    while (g.measureText(PATCH.toUpperCase()).width > 96 && size > 10) { size--; g.font = size + 'px ' + FONT; }
+    g.fillText(PATCH.toUpperCase(), CX, EMB);
+  }
+}
+
+// (2026-12-06, user: "draw a proper Lion's head instead of that bear") a hand-drawn lion
+// head: flame-tufted mane in ink, face in the patch colour, features cut back in ink.
+// Drawn in a 200x200 box centred on (0,0) and scaled to the patch.
+function lionHead(cx, cy, size) {
+  const k = size / 200;
+  g.save(); g.translate(cx, cy); g.scale(k, k);
+  g.lineCap = 'round'; g.lineJoin = 'round';
+  // mane: a full shaggy body, longer under the chin, with broad flame locks swept outward
+  const MY = 10;
+  g.fillStyle = INK; g.beginPath(); g.ellipse(0, MY, 80, 86, 0, 0, Math.PI * 2); g.fill();
+  const N = 16;
+  for (let i = 0; i < N; i++) {
+    const a = -Math.PI / 2 + i * 2 * Math.PI / N + 0.1;
+    const len = 96 + 6 * Math.abs(Math.sin(a)) + (Math.sin(a) > 0.3 ? 6 : 0);
+    const w = 0.24;
+    const bx0 = Math.cos(a - w) * 68, by0 = Math.sin(a - w) * 72 + MY;
+    const bx1 = Math.cos(a + w) * 68, by1 = Math.sin(a + w) * 72 + MY;
+    const tx = Math.cos(a + 0.16) * len, ty = Math.sin(a + 0.16) * len + MY; // tip curls one way
+    g.beginPath(); g.moveTo(bx0, by0);
+    g.quadraticCurveTo(Math.cos(a - 0.12) * (len - 6), Math.sin(a - 0.12) * (len - 6) + MY, tx, ty);
+    g.quadraticCurveTo(Math.cos(a + 0.2) * (len - 22), Math.sin(a + 0.2) * (len - 22) + MY, bx1, by1);
+    g.closePath(); g.fill();
+  }
+  // hair strokes in the patch colour, following the locks
+  g.strokeStyle = COL; g.lineWidth = 3.2;
+  for (let i = 0; i < N; i++) {
+    const a = -Math.PI / 2 + (i + 0.5) * 2 * Math.PI / N + 0.1;
+    g.beginPath();
+    g.moveTo(Math.cos(a) * 64, Math.sin(a) * 68 + MY);
+    g.quadraticCurveTo(Math.cos(a + 0.1) * 76, Math.sin(a + 0.1) * 80 + MY, Math.cos(a + 0.2) * 86, Math.sin(a + 0.2) * 90 + MY);
+    g.stroke();
+  }
+  // face: forehead, wide cheeks, a heavy muzzle
+  g.fillStyle = COL; g.strokeStyle = INK; g.lineWidth = 4;
+  g.beginPath();
+  g.moveTo(0, -50);
+  g.bezierCurveTo(26, -52, 44, -40, 46, -18);
+  g.bezierCurveTo(48, 0, 44, 20, 34, 34);
+  g.bezierCurveTo(26, 50, 14, 60, 0, 60);
+  g.bezierCurveTo(-14, 60, -26, 50, -34, 34);
+  g.bezierCurveTo(-44, 20, -48, 0, -46, -18);
+  g.bezierCurveTo(-44, -40, -26, -52, 0, -50);
+  g.closePath(); g.fill(); g.stroke();
+  // little rounded ears tucked into the mane
+  for (const sx of [-1, 1]) {
+    g.fillStyle = COL; g.beginPath(); g.ellipse(sx * 36, -48, 10, 8, sx * 0.7, Math.PI, Math.PI * 2); g.closePath(); g.fill(); g.stroke();
+    g.fillStyle = INK; g.beginPath(); g.ellipse(sx * 36, -48, 5, 4, sx * 0.7, Math.PI, Math.PI * 2); g.fill();
+  }
+  g.fillStyle = INK; g.strokeStyle = INK;
+  // heavy brows and fierce eyes slanting down to the nose
+  for (const sx of [-1, 1]) {
+    g.lineWidth = 6; g.beginPath(); g.moveTo(sx * 6, -18); g.quadraticCurveTo(sx * 20, -30, sx * 38, -24); g.stroke();
+    g.beginPath(); g.moveTo(sx * 9, -12); g.quadraticCurveTo(sx * 22, -22, sx * 34, -16); g.quadraticCurveTo(sx * 22, -6, sx * 9, -12); g.fill();
+    g.fillStyle = COL; g.beginPath(); g.arc(sx * 22, -14, 2.2, 0, Math.PI * 2); g.fill(); g.fillStyle = INK;
+  }
+  // forehead furrows
+  g.lineWidth = 2.5;
+  g.beginPath(); g.moveTo(-6, -40); g.quadraticCurveTo(0, -34, 6, -40); g.moveTo(-4, -32); g.quadraticCurveTo(0, -28, 4, -32); g.stroke();
+  // long nose bridge and a broad nose
+  g.lineWidth = 3;
+  g.beginPath(); g.moveTo(-7, -6); g.quadraticCurveTo(-9, 6, -15, 14); g.moveTo(7, -6); g.quadraticCurveTo(9, 6, 15, 14); g.stroke();
+  g.beginPath(); g.moveTo(-17, 14); g.quadraticCurveTo(0, 8, 17, 14); g.quadraticCurveTo(10, 27, 0, 28); g.quadraticCurveTo(-10, 27, -17, 14); g.fill();
+  // muzzle pads, split lip and chin
+  g.lineWidth = 3.5;
+  g.beginPath(); g.moveTo(0, 28); g.lineTo(0, 35); g.stroke();
+  g.beginPath(); g.moveTo(0, 35); g.bezierCurveTo(-6, 44, -22, 44, -28, 32); g.stroke();
+  g.beginPath(); g.moveTo(0, 35); g.bezierCurveTo(6, 44, 22, 44, 28, 32); g.stroke();
+  g.beginPath(); g.moveTo(-12, 48); g.quadraticCurveTo(0, 55, 12, 48); g.stroke();
+  for (const sx of [-1, 1]) for (const [x, y] of [[12, 32], [18, 30], [24, 33], [15, 38], [21, 38]]) { g.beginPath(); g.arc(sx * x, y, 1.7, 0, Math.PI * 2); g.fill(); }
+  // cheek fur notches
+  g.lineWidth = 2.5;
+  for (const sx of [-1, 1]) { g.beginPath(); g.moveTo(sx * 46, 4); g.lineTo(sx * 38, 8); g.moveTo(sx * 42, 20); g.lineTo(sx * 34, 22); g.stroke(); }
+  g.restore();
+}
+function hex(h) { h = h.replace('#', ''); return [0, 2, 4].map(i => parseInt(h.substr(i, 2), 16)); }
+
+function mcBox(x, y) {
+  g.fillStyle = INK; g.fillRect(x - 15, y - 10, 30, 20);
+  g.fillStyle = COL; g.fillRect(x - 13, y - 8, 26, 16);
+  g.fillStyle = INK; g.font = '15px ' + FONT; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('MC', x, y + 1);
+}
+
+const base = new Image();
+base.onload = () => {
+  g.drawImage(base, 0, 0, 512, 512);
+  g.globalAlpha = 0.95;
+  rocker(NAME, TOP, true);
+  emblem();
+  mcBox(CX + 74, EMB + 40);
+  rocker('LOS SANTOS', BOT, false);
+  g.globalAlpha = 1;
+};
+base.src = 'base_001_b.png';
+</script>
+</body></html>

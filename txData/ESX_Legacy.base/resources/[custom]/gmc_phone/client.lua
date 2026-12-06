@@ -12,7 +12,7 @@ local ALL_APPS = {
     { id = 'bank',     label = 'Bank',     glyph = '$',    color = { 34, 170, 92 },   fg = { 255, 255, 255 } },
     { id = 'calendar', label = 'Calendar', glyph = nil,    color = { 250, 250, 250 }, fg = { 225, 45, 45 } },
     { id = 'clubs',    label = 'Clubs',    glyph = 'MC',   color = { 30, 30, 34 },    fg = { 230, 180, 60 } },
-    { id = 'homes',    label = 'Homes',    glyph = 'HOME', color = { 236, 110, 50 },  fg = { 255, 255, 255 } },
+    { id = 'homes',    label = 'Real Estate', glyph = 'HOME', color = { 236, 110, 50 },  fg = { 255, 255, 255 } },
     { id = 'rides',    label = 'Garage',   glyph = 'KEYS', color = { 120, 60, 200 },  fg = { 255, 255, 255 } }, -- your vehicles + Kickstand Valet; shows once you own one
 }
 local APPS = ALL_APPS
@@ -186,6 +186,14 @@ local function mapsRows()
     for _, p in ipairs(places()) do town[#town + 1] = { label = p.label, coords = p.coords } end
     rows[#rows + 1] = category('Around town', 'Earl\'s, City Hall, the hospital, the garage...', town)
     rows[#rows + 1] = category('Clubhouses', 'Every MC in the city, and the compound', ex('gmc_turf', 'MapPlaces') or {})
+    local venues = {}
+    for _, v in ipairs(ex('gmc_places', 'PhonePlaces') or {}) do
+        if v.kind == 'venue' then
+            local c = v.door and vector3(v.door.x, v.door.y, v.door.z) or v.centre
+            if c then venues[#venues + 1] = { label = v.label, coords = c, info = v.door and 'Open to everybody' or 'Go there - the door shows up when you are close' } end
+        end
+    end
+    rows[#rows + 1] = category('Nightlife & venues', 'The Diamond Casino, the LS Car Meet, Record A Studios', venues)
     rows[#rows + 1] = category('Services', 'Guns, hospital, impound, garage', {
         { label = 'Ammu-Nation', coords = vector3(12.4, -1105.8, 29.8), info = 'Guns, gun license' },
         { label = 'City Hall', coords = vector3(-543.0, -206.4, 38.2), info = 'Licenses, registration, jobs' },
@@ -220,11 +228,44 @@ local function homesRows()
                         end }
                 end
                 opts[#opts + 1] = { label = 'Route to it', info = dist, act = function() routeTo(h.label, h.door) end }
-                return { title = h.label, rows = opts, info = h.owned and 'Your home.' or 'Studio apartment with a stash and a garage.' }
+                return { title = h.label, rows = opts, info = h.owned and 'Your home.' or ((h.desc or 'Studio apartment.') .. ' Stash inside, garage at the door.') }
             end }
     end
     if #rows == 0 then rows[1] = { label = 'No listings right now' } end
-    return rows, ('You own %d of %d allowed. Buy straight from the phone.'):format(have or 0, max or 1)
+    table.insert(rows, 1, { label = 'APARTMENTS', info = 'Stash and garage at the door' })
+    -- homes, clubhouses & businesses (gmc_places, 2026-12-06): everything bob74 loads
+    local places = ex('gmc_places', 'PhonePlaces') or {}
+    local GROUPS = { { 'home', 'MORE HOMES', 'Apartments, penthouses, houses in the hills' }, { 'clubhouse', 'CLUBHOUSES', 'Stash inside, garage at the door' },
+        { 'business', 'BUSINESSES', 'They make money every game day' } }
+    for _, g in ipairs(GROUPS) do
+        local first = true
+        for _, p in ipairs(places) do
+            if p.kind == g[1] then
+                if first then rows[#rows + 1] = { label = g[2], info = g[3] } first = false end
+                local spot = p.door and vector3(p.door.x, p.door.y, p.door.z) or p.centre
+                local dist = spot and where(spot) or ''
+                rows[#rows + 1] = { label = p.label, more = true,
+                    info = p.mine and ('YOURS  -  ' .. dist) or p.taken and 'SOLD' or ('$%s  -  %s'):format(commas(p.price or 0), dist),
+                    sub = function()
+                        local opts = {}
+                        if not p.mine and not p.taken then
+                            opts[#opts + 1] = { label = ('Buy it now - $%s'):format(commas(p.price or 0)), info = 'Paid from your bank account.',
+                                act = function()
+                                    local ok, msg = exports.gmc_places:PhoneBuyPlace(p.id)
+                                    if ok then
+                                        PlaySoundFrontend(-1, 'PROPERTY_PURCHASE', 'HUD_AWARDS', true)
+                                        GMC.notify('Real Estate', p.door and ('The %s is yours. It is on your map.'):format(p.label)
+                                            or ('The %s is yours. Go there - the door shows on your map once you are close.'):format(p.label), 'success', 10000)
+                                    else GMC.notify('Real Estate', msg or 'Not now.', 'error') end
+                                end }
+                        end
+                        if spot then opts[#opts + 1] = { label = p.door and 'Route to the door' or 'Route to the area', info = dist, act = function() routeTo(p.label, spot) end } end
+                        return { title = p.label, rows = opts, info = p.desc or '' }
+                    end }
+            end
+        end
+    end
+    return rows, ('You own %d of %d. Buy straight from the phone - paid from your bank.'):format(have or 0, max or 1)
 end
 
 local function ridesRows()
@@ -281,6 +322,7 @@ local function openApp(a)
         if coming then
             rows[1] = { label = 'Cancel my cab', info = 'Your cab is on the way.', act = function() exports.gmc_taxi:CancelCab() end }
         else
+            rows[1] = { label = 'Pick a spot on the map', info = 'Put your own waypoint down', act = function() exports.gmc_taxi:PickOnMap() end }
             for _, p in ipairs(places()) do
                 rows[#rows + 1] = { label = p.label, info = p.here and 'You are here' or ('About $%d'):format(p.fare), dim = p.here,
                     act = function() exports.gmc_taxi:CallCabTo(p) end }
@@ -299,7 +341,7 @@ local function openApp(a)
             { label = 'Bank account', info = '$' .. commas(bank), big = true },
             { label = 'Cash on you', info = '$' .. commas(cash), big = true },
         }
-        info = 'Take out or put in cash at any ATM (D-pad Right at the machine).'
+        info = 'Take out or put in cash at any ATM (A at the machine).'
     elseif a.id == 'calendar' then
         local t = { party = 'No club party tonight.', shops = '', week = {}, history = {} }
         if GetResourceState('gmc_story') == 'started' then

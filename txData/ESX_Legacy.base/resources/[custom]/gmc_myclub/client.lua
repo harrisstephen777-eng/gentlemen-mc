@@ -1,4 +1,4 @@
-local KEY = 51 -- E / D-pad Right
+local KEY = 51 -- E / A
 local P = Config.PatchMaker
 local club = false      -- { name, color, members }
 local patchPed = nil
@@ -11,7 +11,14 @@ local function shopsOpen()
     return t ~= nil and t.hour >= Config.ShopHours[1] and t.hour < Config.ShopHours[2]
 end
 
-RegisterNetEvent('gmc_myclub:update', function(c) club = c end)
+-- your club's cut gets its name and center patch painted on (gmc_patches, 2026-12-06)
+local function paintCut()
+    if GetResourceState('gmc_patches') ~= 'started' then return end
+    if club then exports.gmc_patches:OwnCut(club.name, club.patch, (Config.Colors[club.color] or Config.Colors[1]).label)
+    else exports.gmc_patches:OwnCut(nil) end
+end
+RegisterNetEvent('gmc_myclub:update', function(c) club = c paintCut() end)
+AddEventHandler('onClientResourceStart', function(r) if r == 'gmc_patches' then Wait(1000) paintCut() end end)
 CreateThread(function() Wait(5000) TriggerServerEvent('gmc_myclub:sync') end)
 
 -- Patch Maker ---------------------------------------------------------------
@@ -429,6 +436,15 @@ CreateThread(function()
                 end
                 if mode == 'to_chair' then
                     -- on his way to the customer (handled above next tick)
+                elseif d < 4.5 and not IsPedInAnyVehicle(me, false) then
+                    -- (2026-12-06, user: "I can't talk to the Patch Maker") you walked up: he stops
+                    -- what he's doing and waits on you, so he's there when you press A
+                    if mode ~= 'waiting' then
+                        mode = 'waiting'
+                        ClearPedTasks(ped)
+                        TaskTurnPedToFaceEntity(ped, me, -1)
+                    end
+                    nextSwitch = GetGameTimer() + 4000
                 elseif #(GetEntityCoords(ped) - home) > 6.0 and mode ~= 'return' then
                     -- wandered off: walk back to his spot
                     mode = 'return'
@@ -574,6 +590,17 @@ local function wearOutfit(o)
     if skin then TriggerServerEvent('esx_skin:save', skin) end
 end
 
+-- Put on your own club's cut (torso 158 colour 1, painted by gmc_patches) over a black tee.
+local function wearClubCut()
+    local skin = getSkin() or {}
+    local d, t = 158, 1
+    if GetResourceState('gmc_patches') == 'started' then d, t = exports.gmc_patches:OwnCutDrawable() end
+    local o = { torso_1 = d, torso_2 = t, chain_1 = 0, chain_2 = 0 }
+    local starter = Config.StarterOutfit[skin.sex == 1 and 1 or 0]
+    if starter then o.tshirt_1, o.tshirt_2, o.arms, o.arms_2 = starter.tshirt_1, starter.tshirt_2, starter.arms, starter.arms_2 end
+    wearOutfit(o)
+end
+
 local function prospect()
     local sure = GMC.choose('Prospect for a club?', {
         { label = 'Yes - give me a blank vest', value = 'yes', description = 'You go knock on the five clubs\' doors as a prospect.' },
@@ -581,7 +608,7 @@ local function prospect()
     })
     if sure ~= 'yes' then return end
     local ok, msg = lib.callback.await('gmc_myclub:blankVest', false)
-    if not ok then GMC.notify('Patch Maker', msg or 'Not now.', 'error') return end
+    if not ok then lib.alertDialog({ header = 'Patch Maker', content = ('"%s"'):format(msg or 'Not now.'), centered = true }) return end
     local starter = Config.StarterOutfit[(getSkin() or {}).sex == 1 and 1 or 0]
     lib.alertDialog({
         header = 'Patch Maker',
@@ -624,11 +651,14 @@ local function foundClub()
         ok, msg = lib.callback.await('gmc_myclub:found', false, name, colorIdx, patch, true)
     end
     if ok then
-        GMC.notify('Patch Maker', ('Here are your colors: the %s center patch. %s is born, and you\'re the President. Ask people on the street to join (walk up and press D-pad Right), and some will come to you. D-pad Up > My own club to run it.'):format(Config.Patches[patch] or '', name), 'success', 15000)
-        fitVest(('%s cut (%s)'):format(name, Config.Patches[patch] or ''))
+        GMC.notify('Patch Maker', ('Here are your colors: the %s center patch. %s is born, and you\'re the President. Ask people on the street to join (walk up and press X), and some will come to you. D-pad Up > My own club to run it.'):format(Config.Patches[patch] or '', name), 'success', 15000)
+        Wait(500)
+        wearClubCut()
+        GMC.notify('Patch Maker', ('"There. %s on the top rocker, the %s in the middle. Wear it proud."'):format(name, Config.Patches[patch] or ''), 'inform', 10000)
         TriggerEvent('gmc_story:refresh', 'own')
     else
-        GMC.notify('Patch Maker', msg or 'Not now.', 'error')
+        -- he says it to your face, on screen until you press A (a corner notice was easy to miss)
+        lib.alertDialog({ header = 'Patch Maker - no club today', content = ('"%s"\n\nNothing was charged.'):format(msg or 'Not now.'), centered = true })
     end
 end
 
@@ -641,12 +671,14 @@ local function openTattoos() exports.gmc_tattoo:OpenShop() end
 
 local function talkToPatchMakerMenu()
     if club then
-        local opts = { { label = 'Refit my vest', value = 'fit' } }
+        local opts = { { label = 'Put on my club cut', value = 'cut', description = ('%s with the %s center patch'):format(club.name, club.patch or '') },
+            { label = 'Refit my vest', value = 'fit' } }
         opts[#opts + 1] = tattooOption()
         opts[#opts + 1] = { label = 'Never mind', value = 'bye' }
         local c = GMC.choose(('Patch Maker - %s'):format(club.name), opts,
             ('"The %s patch is looking good on you, President."'):format(club.patch or ''))
-        if c == 'fit' then fitVest(('%s cut'):format(club.name), true) elseif c == 'tattoo' then openTattoos() end
+        if c == 'cut' then wearClubCut()
+        elseif c == 'fit' then fitVest(('%s cut'):format(club.name), true) elseif c == 'tattoo' then openTattoos() end
         return
     end
     local opts = {
@@ -698,6 +730,23 @@ local function dismissRiders()
     riders = {}
 end
 
+-- a member's own look, from his id (the same face whenever he rides in), in the club cut
+function dressInColors(ped, seed)
+    local n = tonumber(seed) or 1
+    local function r(a, b, k) return a + ((n * 7919 + k * 104729) % (b - a + 1)) end
+    SetPedDefaultComponentVariation(ped)
+    SetPedHeadBlendData(ped, r(0, 20, 1), r(0, 20, 2), 0, r(0, 20, 3), r(0, 20, 4), 0, r(30, 90, 5) / 100, r(20, 80, 6) / 100, 0.0, false)
+    SetPedComponentVariation(ped, 2, r(0, 20, 7), 0, 2)          -- hair
+    SetPedHairColor(ped, r(0, 20, 8), 0)
+    SetPedHeadOverlay(ped, 1, r(0, 18, 9), 1.0) SetPedHeadOverlayColor(ped, 1, 1, r(0, 20, 8), 0) -- beard
+    SetPedComponentVariation(ped, 3, 15, 0, 2)                    -- bare arms (as the player wears the cut)
+    SetPedComponentVariation(ped, 8, 15, 0, 2)                    -- no undershirt
+    SetPedComponentVariation(ped, 11, 158, 1, 2)                  -- the club cut
+    SetPedComponentVariation(ped, 4, 4, 0, 2)                     -- jeans
+    SetPedComponentVariation(ped, 6, 24, 0, 2)                    -- boots
+end
+exports('DressInColors', function(ped, seed) dressInColors(ped, seed) end)
+
 local function callRiders(list)
     dismissRiders()
     local me = PlayerPedId()
@@ -707,11 +756,15 @@ local function callRiders(list)
         local spot = GMC.randomRoadSpot(base, 60.0, 140.0)
         local bikeModel = Config.RiderBikes[math.random(#Config.RiderBikes)]
         local bike = GMC.spawnVehicleOnRoad(bikeModel, spot)
-        local model = (m.model and m.model ~= 0 and IsModelInCdimage(m.model)) and m.model or `g_m_y_lost_01`
+        -- (2026-12-06, user: "the next time I see them or I call them from my phone they need to
+        -- have my colors on") every member rides in wearing the club's cut (torso 158/1, which
+        -- gmc_patches paints with the club's name and center patch), same face every time
+        local model = `mp_m_freemode_01`
         if bike and GMC.loadModel(model) then
             SetVehicleColours(bike, color().bike, color().bike)
             local ped = CreatePedInsideVehicle(bike, 4, model, -1, true, false)
             SetModelAsNoLongerNeeded(model)
+            dressInColors(ped, m.id or i)
             SetEntityAsMissionEntity(ped, true, true)
             SetPedRelationshipGroupHash(ped, GROUP)
             SetPedHelmet(ped, false)
@@ -753,8 +806,12 @@ CreateThread(function()
                     local dist = #(GetEntityCoords(me) - GetEntityCoords(r.ped))
                     if myVeh ~= 0 then
                         if onBike then
+                            -- pack run, staggered (2026-12-06): two by two, left then right, the
+                            -- highest ranks closest to you; they hold your speed (cruise or not)
                             if r.mode ~= 'escort' then
-                                TaskVehicleEscort(r.ped, r.bike, myVeh, -1, 70.0, 786603, 6.0 + i * 3.0, 20, 15.0)
+                                local side = (i % 2 == 1) and 3 or 4        -- escort mode: 3 = back-left, 4 = back-right
+                                local row = math.ceil(i / 2)
+                                TaskVehicleEscort(r.ped, r.bike, myVeh, side, 70.0, 786603, 3.5 + row * 5.0, 20, 15.0)
                                 r.mode = 'escort'
                             end
                         elseif r.bike and DoesEntityExist(r.bike) and r.mode ~= 'mount' then
@@ -801,15 +858,23 @@ local function memberMenu(m)
     lib.showContext('gmc_myclub_member')
 end
 
+TRAIT_TEXT = {
+    rider = { 'Rider', 'Lives to ride - keep the club riding together or he walks' },
+    wild = { 'Wild', 'Here for the parties' },
+    outlaw = { 'Outlaw', 'Wants to put in work - robberies, vans, scores' },
+    hothead = { 'Hothead', 'Wants action - gets bored fast without a robbery' },
+    loyal = { 'Loyal', 'Rides with you no matter what - just keep the club alive' },
+}
 local function rosterMenu()
     local opts = {}
     local sorted = {}
     for _, m in ipairs(club.members) do sorted[#sorted + 1] = m end
     table.sort(sorted, function(a, b) return a.rank > b.rank end)
     for _, m in ipairs(sorted) do
-        opts[#opts + 1] = { title = m.nickname, description = Config.Ranks[m.rank], icon = 'user', arrow = true, onSelect = function() memberMenu(m) end }
+        local tr = TRAIT_TEXT[m.trait or 'loyal'] or TRAIT_TEXT.loyal
+        opts[#opts + 1] = { title = ('%s - %s'):format(m.nickname, tr[1]), description = ('%s. %s'):format(Config.Ranks[m.rank], tr[2]), icon = 'user', arrow = true, onSelect = function() memberMenu(m) end }
     end
-    if #opts == 0 then opts[1] = { title = 'No members yet. Walk up to people and press G to ask them.', disabled = true } end
+    if #opts == 0 then opts[1] = { title = 'No members yet. Walk up to people and press X to ask them.', disabled = true } end
     lib.registerContext({ id = 'gmc_myclub_roster', title = club.name .. ' - Roster', menu = 'gmc_myclub', options = opts })
     lib.showContext('gmc_myclub_roster')
 end
@@ -819,8 +884,34 @@ local function openClubMenu()
         GMC.notify('Your club', 'You don\'t run a club. The Patch Maker in Vinewood (on your map) can set you up.', 'error')
         return
     end
+    local function ago(d) if not d or not club.today then return 'never' end local n = club.today - d return n == 0 and 'today' or n == 1 and 'yesterday' or (n .. ' days ago') end
+    local status
+    if club.partyOk then status = 'You can throw parties (5+ members).'
+    elseif club.recognized == false then status = ('Nobody takes you seriously - no parties until 5 members (you have %d).'):format(#club.members)
+    elseif club.deadline and club.today and club.today < club.deadline and #club.members < 3 then status = ('%d game days left to reach 3 members. Parties need 5.'):format(club.deadline - club.today)
+    else status = ('Parties need 5 members (you have %d).'):format(#club.members) end
+    local last = club.last or {}
     local opts = {
+        { title = status, description = ('Last party: %s. Last ride together: %s. Last robbery: %s. Members quit when the club sits still or isn\'t what they joined for.'):format(ago(last.party), ago(last.ride), ago(last.rob)), icon = 'info', disabled = true },
         { title = ('Roster (%d / %d)'):format(#club.members, Config.MaxMembers), icon = 'users', arrow = true, onSelect = rosterMenu },
+        { title = club.mandatory and ('Mandatory: %s party'):format(club.mandatory.name) or 'Call a mandatory (another club\'s party)',
+          description = club.mandatory and 'Every member will be there. Select to cancel it.' or 'All your members show up at that party with you. It counts as club activity.',
+          icon = 'flag', onSelect = function()
+            if club.mandatory then
+                lib.callback.await('gmc_myclub:cancelMandatory', false)
+                GMC.notify(club.name, 'Mandatory called off.', 'inform')
+                return
+            end
+            if #club.members == 0 then GMC.notify(club.name, 'You have no members yet.', 'error') return end
+            local ok, list = pcall(function() return exports.gmc_story:PartyClubs() end)
+            if not ok or not list or #list == 0 then GMC.notify(club.name, 'No club is throwing a party tonight or tomorrow night.', 'error') return end
+            local rows = {}
+            for _, p in ipairs(list) do rows[#rows + 1] = { label = p.label, description = p.info, value = p } end
+            local p = GMC.choose('Call a mandatory - whose party?', rows, 'Every member shows up there with you.')
+            if not p then return end
+            local ok2, msg = lib.callback.await('gmc_myclub:mandatory', false, p.id, p.name, p.pd)
+            GMC.notify(club.name, msg, ok2 and 'success' or 'error', 10000)
+        end },
         { title = 'Call brothers to ride with you', description = ('Up to %d at a time, highest ranks first'):format(Config.MaxRiders), icon = 'motorcycle', onSelect = function()
             if #club.members == 0 then GMC.notify(club.name, 'You have no members yet.', 'error') return end
             local list = {}
@@ -859,7 +950,7 @@ exports('AskToJoin', function(ped)
     local ok, result = lib.callback.await('gmc_myclub:recruit', false, GetEntityModel(ped), rider)
     if not ok then GMC.notify(club.name, result, 'error') return end
     if result then
-        GMC.notify(club.name, ('"Hell yeah, I\'m in." Welcome your new Prospect, "%s". /myclub to see your roster.'):format(result), 'success', 10000)
+        GMC.notify(club.name, ('"Hell yeah, I\'m in. Let me go get my cut on." Welcome your new Prospect, "%s". Call him from your phone and he rides in wearing your colors.'):format(result), 'success', 12000)
         if veh ~= 0 then TaskVehicleDriveWander(ped, veh, 14.0, 786603) else TaskWanderStandard(ped, 10.0, 10) end
         SetPedAsNoLongerNeeded(ped)
     elseif rider then
@@ -881,7 +972,7 @@ local function pickStranger()
             and not IsPedInAnyVehicle(ped, false) and not IsEntityAMissionEntity(ped) then
             local t = GetPedType(ped)
             local d = #(p - GetEntityCoords(ped))
-            if d > 8.0 and d < 35.0 and t ~= 6 and t ~= 27 and t ~= 29 then return ped end
+            if d > 8.0 and d < 35.0 and t ~= 6 and t ~= 27 and t ~= 29 and not GMC.crossesRoad(GetEntityCoords(ped), p) then return ped end
         end
     end
 end
@@ -936,7 +1027,7 @@ CreateThread(function()
         local sleep = 500
         local prompt
         if patchPed and DoesEntityExist(patchPed) and not IsPedInAnyVehicle(PlayerPedId(), false)
-            and #(GetEntityCoords(PlayerPedId()) - GetEntityCoords(patchPed)) < 2.5 then
+            and #(GetEntityCoords(PlayerPedId()) - GetEntityCoords(patchPed)) < 4.0 then
             prompt = '[G] Talk to the Patch Maker'
         end
         if prompt then
@@ -1141,4 +1232,102 @@ exports('AskExcon', function(ped)
     end
     GMC.notify(club.name, '"I just got out. I need a minute to breathe."', 'inform')
     return false
+end)
+
+
+-- CLUB LIFE (2026-12-06): riding around with your members counts as a club ride (once a game day)
+CreateThread(function()
+    local rodeMs, sentDay = 0, nil
+    while true do
+        Wait(2000)
+        local ped = PlayerPedId()
+        local veh = GetVehiclePedIsIn(ped, false)
+        local out = 0
+        for _, r in ipairs(riders) do if r.ped and DoesEntityExist(r.ped) and IsPedInAnyVehicle(r.ped, false) then out = out + 1 end end
+        if club and out >= 1 and veh ~= 0 and GetVehicleClass(veh) == 8 and GetEntitySpeed(veh) > 6.0 then
+            rodeMs = rodeMs + 2000
+            local t = GlobalState.gmcTime
+            if rodeMs >= 120000 and t and sentDay ~= t.abs then
+                sentDay = t.abs
+                rodeMs = 0
+                TriggerServerEvent('gmc_myclub:activity', 'ride')
+                GMC.notify(club.name, 'Good ride. The brothers needed that.', 'success', 5000)
+            end
+        end
+    end
+end)
+
+
+-- gmc_story asks: is a mandatory on for this club's party? -> the members to put there
+exports('MandatoryFor', function(clubId, pd)
+    if not club or not club.mandatory or club.mandatory.club ~= clubId or club.mandatory.pd ~= pd then return nil end
+    return club.members, club.name
+end)
+
+-- gmc_places: your members hang out in a clubhouse you own
+exports('Members', function() return club and club.members or nil, club and club.name or nil end)
+
+-- CLUBHOUSE VOTE (2026-12-06): at a clubhouse that's for sale (phone > Real Estate), press A
+-- to put it to the club. Unanimous = you can buy it.
+local saleDoors, saleAt = {}, 0
+local function nearSale()
+    if not club then return nil end
+    if GetGameTimer() - saleAt > 20000 then
+        saleAt = GetGameTimer()
+        local ok, list = pcall(function() return lib.callback.await('gmc_places:list', false) end)
+        saleDoors = {}
+        for _, p in ipairs(ok and list or {}) do
+            if p.kind == 'clubhouse' and not p.taken and p.door then saleDoors[#saleDoors + 1] = p end
+        end
+    end
+    local me = GetEntityCoords(PlayerPedId())
+    for _, p in ipairs(saleDoors) do
+        if #(me - vector3(p.door.x, p.door.y, p.door.z)) < 25.0 then return p end
+    end
+end
+CreateThread(function()
+    while true do
+        local sleep = 2000
+        if club and not GMC.isMenuOpen() then
+            local p = nearSale()
+            if p then
+                sleep = 0
+                BeginTextCommandDisplayHelp('STRING')
+                AddTextComponentSubstringPlayerName(('%s - $%d. Press ~b~X~s~ / ~b~E~s~ to put it to a club vote.'):format(p.label, p.price or 0))
+                EndTextCommandDisplayHelp(0, false, false, -1)
+            end
+        end
+        Wait(sleep)
+    end
+end)
+AddEventHandler('gmc_basics:interact', function()
+    if not club or GMC.isMenuOpen() then return end
+    local p = nearSale()
+    if not p then return end
+    CreateThread(function()
+        GMC.notify(club.name, ('You call the club together: "%s. $%d. What do we think?"'):format(p.label, p.price or 0), 'inform', 6000)
+        local ok, r = lib.callback.await('gmc_myclub:vote', false, p.id)
+        if not ok then GMC.notify(club.name, r, 'error') return end
+        local rows = {}
+        for _, v in ipairs(r.votes) do
+            rows[#rows + 1] = { label = ('%s  -  %s'):format(v.name, v.yes and 'YES' or 'NO'), value = 'none', description = v.why }
+        end
+        if r.unanimous then
+            rows[#rows + 1] = { label = ('Buy it  ($%d from the bank)'):format(r.price or 0), value = 'buy', description = 'Unanimous. It\'s yours if you want it.' }
+        else
+            rows[#rows + 1] = { label = 'Ride on and look at another one', value = nil, description = 'Every vote that fails makes them a little less picky.' }
+        end
+        local v
+        repeat
+            v = GMC.choose(('Vote: %d of %d say yes%s'):format(r.yes, r.total, r.unanimous and ' - UNANIMOUS' or ''), rows)
+        until v ~= 'none'
+        if v == 'buy' then
+            local bought, msg = lib.callback.await('gmc_places:buy', false, p.id)
+            if bought then
+                lib.callback.await('gmc_myclub:voteBought', false)
+                GMC.notify(club.name, ('%s is the club\'s now. The brothers cheer.'):format(p.label), 'success', 10000)
+                saleAt = 0
+            else GMC.notify('Real Estate', msg or 'Could not buy it.', 'error') end
+        end
+    end)
 end)

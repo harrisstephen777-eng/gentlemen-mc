@@ -84,11 +84,11 @@ Config.Gym = {
     max = 100,
     perHour = 20,           -- most strength you can gain per real hour (muscles need rest)
     meleeBonus = 0.75,      -- damage multiplier added at max strength
-    -- Outdoor gyms: walk in and press D-pad Right to pick an exercise.
+    -- Outdoor gyms: walk in and press A to pick an exercise.
     zones = {
         { label = 'Muscle Beach', center = vector3(-1200.0, -1570.0, 4.6), radius = 22.0 },
     },
-    -- Gym equipment anywhere in the city (fitness props). Press D-pad Right next to one.
+    -- Gym equipment anywhere in the city (fitness props). Press A next to one.
     equipment = {
         'prop_muscle_bench_01', 'prop_muscle_bench_02', 'prop_muscle_bench_03', 'prop_muscle_bench_04',
         'prop_muscle_bench_05', 'prop_muscle_bench_06', 'prop_weight_bench_02', 'prop_barbell_01', 'prop_barbell_02',

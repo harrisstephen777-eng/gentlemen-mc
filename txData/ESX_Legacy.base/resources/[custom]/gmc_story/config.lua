@@ -15,6 +15,9 @@ end
 -- holiday night ALL clubs party (gmc_time/shared.lua has the calendar).
 function IsPartyNight(club, t)
     if not club.night then return false end
+    -- a club needs 5 members to throw a party (user rule 2026-12-06)
+    local m = GlobalState and GlobalState.gmcClubMembers
+    if m and club.id and m[club.id] and m[club.id] < 5 then return false end
     return GmcTime.IsPartyNight(club.night, t)
 end
 
@@ -200,7 +203,7 @@ Config.Arc1 = {
         {
             id = 'black_vultures', night = 5, club = 'Black Vultures MC', leader = 'Skeeter', title = 'Black Vultures MC',
             model = `a_m_y_methhead_01`, scenario = 'WORLD_HUMAN_SMOKING_POT',
-            coords = vector4(1997.5, 3060.1, 47.0, 260.0), -- roadhouse biker bar parking lot, Sandy Shores (Route 68) - measured in game
+            coords = vector4(1997.5, 3060.1, 47.0, 260.0), inside = 2, -- roadhouse door, Sandy Shores (Route 68) - measured in game; party inside clubhouse interior 2 (user 2026-12-06: the party was out in the lot)
             bike = `zombiea`,
             dialog = 'Skeeter grins with half his teeth. "Fresh meat!"\n\n'
                 .. '"We lean on every gas station and liquor store up Route 68, take a cut, and anybody who don\'t pay gets their window busted. '

@@ -7,7 +7,7 @@
 -- there's no room for it.
 -- ===========================================================================
 local A = Config.Arc1
-local KEY = 51 -- E / D-pad Right
+local KEY = 51 -- E / A
 
 local function prompt(text) GMC.prompt(text) end
 local function note(title, text, kind) GMC.notify(title, text, kind or 'inform', 8000) end
@@ -288,16 +288,15 @@ end
 
 local function pool(i, spot)
     local c = A.clubs[i]
-    local bet = GMC.choose('Shoot pool', {
-        { label = 'Just for fun', value = 0 },
-        { label = 'For $50', value = 50 },
-        { label = 'For $200', value = 200 },
-    }, '"Rack \'em. Eight ball, call your pocket."')
+    local bet = GMC.choose('Shoot pool - $5 a rack', {
+        { label = 'Just a game ($5 table)', value = 0 },
+        { label = 'For $50 (+ $5 table)', value = 50 },
+        { label = 'For $200 (+ $5 table)', value = 200 },
+    }, '"Five bucks a rack. Eight ball, call your pocket."')
     if bet == nil then return end
-    if bet > 0 then
-        local ok, msg = lib.callback.await('gmc_story:poolBet', false, c.id, bet)
-        if not ok then note(c.club, msg or 'Not now.', 'error') return end
-    end
+    -- it costs money to play (user 2026-12-06): $5 a rack, plus the bet
+    local ok, msg = lib.callback.await('gmc_story:poolBet', false, c.id, bet)
+    if not ok then note(c.club, msg or 'Not now.', 'error') return end
     local me = PlayerPedId()
     SetEntityCoords(me, spot.x, spot.y, spot.z + 0.95, false, false, false, false)
     SetEntityHeading(me, spot.w)
@@ -343,7 +342,7 @@ local sitting = false
 local function sit(s)
     sitting = true
     sitPed(PlayerPedId(), s)
-    note('Clubhouse', 'Press E / D-pad Right again to get up.', 'inform')
+    note('Clubhouse', 'Press E / A again to get up.', 'inform')
 end
 
 -- ------------------------------------------------------------------ the loop
@@ -367,7 +366,9 @@ CreateThread(function()
                 for _, b in ipairs(A.interiors[c.inside].bikes) do avoid[#avoid + 1] = { x = b.x, y = b.y, r = 1.6 } end
             end
         else
-            for i, c in ipairs(A.clubs) do
+            -- (2026-12-06) no bar, pool table or tables out in the open any more: the user found them
+            -- sitting in the bushes of a parking lot. Lounges are only built inside a clubhouse.
+            for i, c in ipairs({}) do
                 if not c.inside and #(p - c.coords.xyz) < 70.0 then
                     want, anchor = 'out' .. i, c.coords
                     avoid = { { x = c.coords.x, y = c.coords.y, r = 5.0 } }

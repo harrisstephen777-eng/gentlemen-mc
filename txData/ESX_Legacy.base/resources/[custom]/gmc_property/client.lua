@@ -3,6 +3,25 @@ local KEY = Config.ActionKey
 local state = { houses = {}, clubhouse = false }
 local houseBlips, clubBlip = {}, nil
 local insideHouse = nil
+local insideAt = nil -- where you stand inside (the high-end apartment's floor, or the studio)
+
+-- the floor inside an interior, checked in game (ray down + the spot is inside an interior)
+local function floorIn(c)
+    local int = GetInteriorAtCoords(c.x, c.y, c.z)
+    if int ~= 0 then
+        PinInteriorInMemory(int)
+        local t = GetGameTimer()
+        while not IsInteriorReady(int) and GetGameTimer() - t < 5000 do Wait(50) end
+    end
+    for r = 0.0, 4.0, 1.0 do
+        for a = 0, 315, (r == 0 and 360 or 45) do
+            local x, y = c.x + math.cos(math.rad(a)) * r, c.y + math.sin(math.rad(a)) * r
+            local h = StartExpensiveSynchronousShapeTestLosProbe(x, y, c.z + 1.5, x, y, c.z - 3.0, 1, PlayerPedId(), 0)
+            local _, hit, pos = GetShapeTestResult(h)
+            if (hit == true or hit == 1) and GetInteriorAtCoords(pos.x, pos.y, pos.z + 0.5) ~= 0 then return vector3(pos.x, pos.y, pos.z + 1.0) end
+        end
+    end
+end
 
 local HOUSES = {}
 for _, h in ipairs(Config.Houses) do HOUSES[h.id] = h end
@@ -139,7 +158,23 @@ local function houseMenu(h)
         if lib.callback.await('gmc_property:enter', false, h.id) then
             insideHouse = h.id
             local e = Config.Interior.enter
-            teleport(e.xyz, e.w)
+            insideAt = e.xyz
+            if h.inside then
+                teleport(h.inside)
+                FreezeEntityPosition(PlayerPedId(), true)
+                local f = floorIn(h.inside)
+                FreezeEntityPosition(PlayerPedId(), false)
+                if f then
+                    SetEntityCoords(PlayerPedId(), f.x, f.y, f.z - 0.9, false, false, false, false)
+                    insideAt = f
+                    print(('[gmc_property] %s: high-end apartment, floor %.2f %.2f %.2f'):format(h.id, f.x, f.y, f.z))
+                else
+                    print(('[gmc_property] %s: apartment did not check out, using the studio'):format(h.id))
+                    teleport(e.xyz, e.w)
+                end
+            else
+                teleport(e.xyz, e.w)
+            end
             GMC.notify(h.label, 'Home. Press [G] by the door for your stash or to head out.')
         end
         return
@@ -176,7 +211,9 @@ end
 CreateThread(function()
     while not ESX.IsPlayerLoaded() do Wait(1000) end
     Wait(8000)
-    if not insideHouse and #(GetEntityCoords(PlayerPedId()) - Config.Interior.enter.xyz) < 40.0 then
+    local nearInside = #(GetEntityCoords(PlayerPedId()) - Config.Interior.enter.xyz) < 40.0
+    for _, h in ipairs(Config.Houses) do if h.inside and #(GetEntityCoords(PlayerPedId()) - h.inside) < 30.0 then nearInside = true end end
+    if not insideHouse and nearInside then
         leaveHouse()
     end
 end)
@@ -194,6 +231,9 @@ local function garageHere(p)
         local c = vector3(state.clubhouse.x, state.clubhouse.y, state.clubhouse.z)
         if #(p - c) < 20.0 then return c end
     end
+    -- clubhouses & businesses you bought (gmc_places)
+    local okP, doors = pcall(function() return exports.gmc_places:OwnedDoors() end)
+    if okP and doors then for _, d in ipairs(doors) do if #(p - d) < 15.0 then return d end end end
 end
 
 CreateThread(function()
@@ -205,7 +245,7 @@ CreateThread(function()
         local prompt, action
 
         if insideHouse then
-            if #(p - Config.Interior.enter.xyz) < Config.Interior.menuRadius then
+            if #(p - (insideAt or Config.Interior.enter.xyz)) < Config.Interior.menuRadius then
                 prompt, action = '[G] Stash / leave', insideMenu
             end
         else
@@ -249,7 +289,7 @@ exports('PhoneHomes', function()
     refresh()
     local out = {}
     for _, h in ipairs(Config.Houses) do
-        out[#out + 1] = { id = h.id, label = h.label, price = h.price, owned = owns(h.id), door = h.door }
+        out[#out + 1] = { id = h.id, label = h.label, price = h.price, owned = owns(h.id), door = h.door, desc = h.desc }
     end
     return out, #state.houses, Config.MaxHouses
 end)
@@ -303,8 +343,9 @@ local function getControl(veh)
 end
 
 local function dropNear(veh, target)
-    local node, heading = GMC.roadNode(target)
-    SetEntityCoords(veh, node.x, node.y, node.z + 0.5, false, false, false, false)
+    -- at the curb beside you, not in the middle of the street (2026-12-06)
+    local spot, heading = GMC.curbSpot(target)
+    SetEntityCoords(veh, spot.x, spot.y, spot.z + 0.5, false, false, false, false)
     SetEntityHeading(veh, heading)
     SetVehicleOnGroundProperly(veh)
 end
@@ -338,7 +379,7 @@ local function runValet(veh, name)
         Wait(500)
         local target = GetEntityCoords(PlayerPedId())
         local vpos = GetEntityCoords(veh)
-        if #(vpos - target) < 14.0 then arrived = true break end
+        if #(vpos - target) < 30.0 then arrived = true break end
         if not driver or not DoesEntityExist(driver) or IsPedDeadOrDying(driver, true) or GetPedInVehicleSeat(veh, -1) ~= driver then break end
         if GetGameTimer() - lastTask > 8000 then -- re-aim at you every few seconds, in case you moved
             local node = GMC.roadNode(target)
@@ -356,19 +397,40 @@ local function runValet(veh, name)
     end
 
     if arrived and driver and DoesEntityExist(driver) then
+        -- the last bit slowly, right up to the curb beside you (2026-12-06)
+        local curb, curbH = GMC.curbSpot(GetEntityCoords(PlayerPedId()))
+        TaskVehicleDriveToCoord(driver, veh, curb.x, curb.y, curb.z, 5.0, 0, GetEntityModel(veh), 786603, 1.5, 0.0)
+        local t1 = GetGameTimer()
+        while GetGameTimer() - t1 < 15000 and #(GetEntityCoords(veh) - curb) > 2.5 do Wait(250) end
         TaskVehicleTempAction(driver, veh, 27, 2500) -- brake and stop
-        Wait(1800)
+        Wait(1200)
         TaskLeaveVehicle(driver, veh, 0)
         local t = GetGameTimer()
         while IsPedInVehicle(driver, veh, false) and GetGameTimer() - t < 6000 do Wait(200) end
+        -- didn't make it all the way (traffic, a parked car): set it right at the curb
+        if #(GetEntityCoords(veh) - curb) > 2.5 and getControl(veh) then
+            SetEntityCoords(veh, curb.x, curb.y, curb.z + 0.5, false, false, false, false)
+            SetEntityHeading(veh, curbH)
+            SetVehicleOnGroundProperly(veh)
+        end
+        SetVehicleEngineOn(veh, false, true, false)
+        -- he walks over and hands you the keys, then heads off down the pavement
+        TaskGoToEntity(driver, PlayerPedId(), 10000, 1.4, 1.2, 0, 0)
+        local t2 = GetGameTimer()
+        while GetGameTimer() - t2 < 10000 and DoesEntityExist(driver) and #(GetEntityCoords(driver) - GetEntityCoords(PlayerPedId())) > 1.8 do Wait(200) end
+        if GMC.loadAnimDict('mp_common') then
+            TaskPlayAnim(driver, 'mp_common', 'givetake1_a', 8.0, -8.0, 2000, 50, 0, false, false, false)
+            TaskPlayAnim(PlayerPedId(), 'mp_common', 'givetake1_b', 8.0, -8.0, 2000, 50, 0, false, false, false)
+        end
+        Wait(1800)
         TaskWanderStandard(driver, 10.0, 10)
-        GMC.notify('Kickstand Valet', ('Your %s is here. Keys are in it.'):format(name), 'success', 8000)
+        GMC.notify('Kickstand Valet', ('"Here\'s your keys." Your %s is parked at the curb.'):format(name), 'success', 8000)
     else
         if getControl(veh) then
             if driver and DoesEntityExist(driver) then DeleteEntity(driver) end
             dropNear(veh, GetEntityCoords(PlayerPedId()))
         end
-        GMC.notify('Kickstand Valet', ('Traffic was bad - your %s is parked on the road right near you.'):format(name), 'success', 8000)
+        GMC.notify('Kickstand Valet', ('Traffic was bad - your %s is parked at the curb right near you.'):format(name), 'success', 8000)
     end
     if driver and DoesEntityExist(driver) then
         local d = driver

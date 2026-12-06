@@ -1,5 +1,5 @@
--- Use things around the city: walk up, press D-pad Right (E).
--- Benches and chairs (sit, B or D-pad Right to stand), trash cans (throw
+-- Use things around the city: walk up, press A (E).
+-- Benches and chairs (sit, B or A to stand), trash cans (throw
 -- something away), dumpsters (throw away / dig through), vending machines,
 -- water coolers.
 local KEY = GMC.KEY or 51

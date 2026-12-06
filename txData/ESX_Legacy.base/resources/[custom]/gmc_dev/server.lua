@@ -116,3 +116,101 @@ RegisterCommand('gmcmodels', function(src, a)
     if src ~= 0 then return end
     TriggerClientEvent('gmc_dev:models', -1, table.concat(a, ','))
 end, true)
+
+-- gmcobjs [radius]: objects near the player with their model names (read-only, 2026-12-06)
+RegisterCommand('gmcobjs', function(src, a)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:objs', -1, tonumber(a[1]) or 40.0)
+end, true)
+
+-- gmchoop <cx cy floorZ half>: anything hanging 2.4-4.5 m above the floor (backboards), read-only
+RegisterCommand('gmchoop', function(src, a)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:hoop', -1, tonumber(a[1]), tonumber(a[2]), tonumber(a[3]), tonumber(a[4]))
+end, true)
+
+-- gmcrays <x y z len>: horizontal rays all around a point, prints hits + surface normals (read-only)
+RegisterCommand('gmcrays', function(src, a)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:rays', -1, tonumber(a[1]), tonumber(a[2]), tonumber(a[3]), tonumber(a[4]) or 15.0)
+end, true)
+
+-- gmcanim dict:anim dict:anim ...: do these animations exist (read-only)
+RegisterCommand('gmcanim', function(src, a)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:anim', -1, a)
+end, true)
+
+RegisterCommand('gmcint', function(src)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:int', -1, {
+        { 'weed', 1051.49, -3196.54, -39.15 }, { 'meth', 1009.5, -3196.6, -38.99 }, { 'coke', 1093.6, -3196.6, -39.0 },
+        { 'cash', 1121.9, -3195.34, -40.4 }, { 'docs', 1165.0, -3196.6, -39.01 }, { 'club', -1604.664, -3012.583, -78.0 },
+        { 'bunker', 892.6384, -3245.8664, -98.2645 }, { 'warehouse', 994.5925, -3002.594, -39.64699 },
+        { 'apt_integrity', -35.31277, -580.4199, 88.71221 }, { 'apt_richards', -915.811, -379.432, 113.6748 }, { 'apt_delperro', -1477.14, -538.7499, 55.5264 },
+        { 'clubhouse1', 1120.96, -3152.57, -37.06 }, { 'clubhouse2', 998.48, -3164.71, -38.90 },
+        { 'route68_mlo', 45.83, 2784.0, 57.88 }, { 'hl6', -609.5669, 51.28212, -183.9808 },
+        { 'sp_michael', -802.311, 175.056, 72.8446 }, { 'sp_franklin_aunt', -9.96562, -1438.54, 31.1015 }, { 'sp_floyd', -1150.703, -1520.713, 10.633 },
+        { 'sp_trevor', 1985.48132, 3828.76757, 32.5 }, { 'sp_simeon', -47.1617, -1115.3327, 26.5 } })
+end, true)
+
+RegisterCommand('gmcintid', function(src, a)
+    if src ~= 0 then return end
+    local ids = {}
+    for _, v in ipairs(a) do ids[#ids + 1] = tonumber(v) end
+    TriggerClientEvent('gmc_dev:intid', -1, ids)
+end, true)
+
+RegisterCommand('gmcdoortest', function(src) if src == 0 then TriggerClientEvent('gmc_dev:doortest', -1) end end, true)
+
+RegisterCommand('gmcwhere', function(src) if src == 0 then TriggerClientEvent('gmc_dev:where', -1) end end, true)
+
+-- gmcguns: live weapons and ammo in each player's ox_inventory (read-only)
+RegisterCommand('gmcguns', function(src)
+    if src ~= 0 then return end
+    for _, id in ipairs(GetPlayers()) do
+        local items = exports.ox_inventory:GetInventoryItems(tonumber(id)) or {}
+        for _, it in pairs(items) do
+            local n = tostring(it.name)
+            if n:find('WEAPON') or n:find('ammo') then
+                print(('[gmcguns] %s: %s x%d ammo %s durability %s'):format(id, n, it.count or 0, tostring(it.metadata and it.metadata.ammo), tostring(it.metadata and it.metadata.durability)))
+            end
+        end
+    end
+    TriggerClientEvent('gmc_dev:guns', -1)
+end, true)
+
+RegisterCommand('gmcscan', function(src, a) if src == 0 then TriggerClientEvent('gmc_dev:scanAround', -1, a[1]) end end, true)
+
+RegisterCommand('gmcprops', function(src, a) if src == 0 then TriggerClientEvent('gmc_dev:props', -1, a[1]) end end, true)
+
+RegisterCommand('gmcpeds', function(src, a) if src == 0 then TriggerClientEvent('gmc_dev:peds', -1, a[1]) end end, true)
+
+RegisterCommand('gmcfence', function(src) if src == 0 then TriggerClientEvent('gmc_dev:fence', -1) end end, true)
+
+RegisterCommand('gmcat', function(src, a)
+    if src ~= 0 then return end
+    TriggerClientEvent('gmc_dev:at', -1, tonumber(a[1]), tonumber(a[2]), tonumber(a[3]))
+end, true)
+
+-- gmcsv: where every player is and what they're in, read on the server (read-only)
+RegisterCommand('gmcsv', function(src)
+    if src ~= 0 then return end
+    for _, id in ipairs(GetPlayers()) do
+        local ped = GetPlayerPed(id)
+        local p = GetEntityCoords(ped)
+        local v = GetVehiclePedIsIn(ped, false)
+        print(('[gmcsv] %s at %.1f %.1f %.1f vehicle %s'):format(GetPlayerName(id), p.x, p.y, p.z, v ~= 0 and tostring(GetEntityModel(v)) or 'none'))
+    end
+end, true)
+
+-- gmcwear: what every player has on (component 11 torso, 8 undershirt, 3 arms) - read-only
+RegisterCommand('gmcwear', function(src)
+    if src ~= 0 then return end
+    for _, id in ipairs(GetPlayers()) do TriggerClientEvent('gmc_dev:wear', tonumber(id)) end
+end, true)
+
+RegisterCommand('gmcunstick', function(src)
+    if src ~= 0 then return end
+    for _, id in ipairs(GetPlayers()) do TriggerClientEvent('gmc_dev:unstick', tonumber(id)) end
+end, true)
